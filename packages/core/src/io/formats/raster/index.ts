@@ -14,6 +14,7 @@ export {
   coverFrame,
   renderCover,
   renderThumbnail,
+  renderThumbnailFrame,
   thumbnailFrame,
   type ThumbnailFit,
   type ThumbnailFrame

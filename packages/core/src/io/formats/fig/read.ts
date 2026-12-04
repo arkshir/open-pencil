@@ -16,6 +16,7 @@ import {
 } from '#core/kiwi/fig/session/archive/access'
 import { createFigSessionWorker } from '#core/kiwi/fig/session/client'
 import {
+  markReaderComplete,
   registerReaderRecovery,
   registerReaderSession
 } from '#core/kiwi/fig/session/document-state'
@@ -89,7 +90,7 @@ export async function parseFigFileViaWorker(
         const graph = deserializeSceneGraph(e.data.graph)
         if (options.populate === 'first-page' || options.populate === 'none') {
           cleanupAbort()
-          const { checkpoint, archiveInfo, archive: bytes } = e.data
+          const { checkpoint, archiveInfo, archive: bytes, complete } = e.data
           if (!checkpoint || !archiveInfo || !bytes) {
             throw new Error('Missing reader checkpoint')
           }
@@ -98,7 +99,10 @@ export async function parseFigFileViaWorker(
           const archive = workerFigArchive(channel.port1, worker, () =>
             localFigArchive(bytes, () => archiveInfo)
           )
-          registerFigPopulationWorker(graph, worker, channel.port1, () => archive.dropWorker())
+          if (complete) markReaderComplete(graph, checkpoint)
+          registerFigPopulationWorker(graph, worker, channel.port1, () => archive.dropWorker(), {
+            retired: complete
+          })
           registerFigArchive(graph, archive)
           registerOriginalArchiveRequest(graph, () => archive.original())
           makeDuplicateResourcesLocal(graph, archiveInfo.duplicateResources)

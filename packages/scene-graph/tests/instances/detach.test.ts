@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 
 import { SceneGraph } from '@open-pencil/scene-graph'
 import { hasInstanceOverride, recordInstanceOverride } from '@open-pencil/scene-graph/instances'
+import { setInstanceOverride } from '@open-pencil/scene-graph/instances/overrides'
 
 /** A card whose tag's label the card's component overrides, and an instance of the card. */
 function cardInstance() {
@@ -56,5 +57,15 @@ describe('detaching an instance', () => {
     expect(graph.getNode(tagCopy.id)?.componentId).toBe(badge.id)
     expect(tagCopy.instanceOverrides.self.has('componentId')).toBe(false)
     expect(tagCopy.instanceOverrides.self.has('sourceComponentId')).toBe(false)
+  })
+
+  test('adopts an outer override onto a nested instance whose own self map is empty', () => {
+    const { graph, instance, tagCopy } = cardInstance()
+    expect(tagCopy.instanceOverrides.self.size).toBe(0)
+    setInstanceOverride(instance.instanceOverrides, instance.id, tagCopy.id, 'opacity', 0.5)
+
+    graph.detachInstance(instance.id)
+
+    expect(tagCopy.instanceOverrides.self.get('opacity')).toBe(0.5)
   })
 })

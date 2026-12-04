@@ -1,15 +1,20 @@
 import {
   figArchiveComponentUsePages,
+  figArchiveImagesNamedForFigma,
   figArchiveRecordPages,
   patchFigArchive,
+  preparePatchedFigCanvas,
+  streamPatchedFigArchive,
   type FigArchiveRecordInfo,
   type FigPatchedArchiveInput,
-  type FigRecordPatch
+  type FigRecordPatch,
+  type PreparedPatchedFigCanvas
 } from '@open-pencil/fig'
 import { loadFigDataCompressor } from '@open-pencil/kiwi/fig/container'
 import type { SceneGraph } from '@open-pencil/scene-graph'
 import { randomHex } from '@open-pencil/std/random'
 
+import { compressFigCanvas, hasHostFigCanvasCompressor } from '#core/io/formats/fig/export/compress'
 import { receiveStream } from '#core/kiwi/fig/session/port-stream'
 import type { FigSessionRequest, FigSessionResponse } from '#core/kiwi/fig/session/protocol'
 
@@ -25,6 +30,8 @@ export interface FigArchiveAccess {
   componentPages(componentIds: string[]): Promise<string[]>
   /** The archive GUID of the page each record is on, `null` for one on no page. */
   recordPages(recordIds: string[]): Promise<(string | null)[]>
+  /** Whether every image stored in the archive is named by its bytes' SHA-1. */
+  imagesNamedForFigma(): Promise<boolean>
   /** The archive with the patch applied, streaming from wherever the archive is held. */
   patch(patch: FigRecordPatch, input: FigPatchedArchiveInput): Promise<ReadableStream<Uint8Array>>
   /** The document closed: release whatever holds the archive. */
@@ -58,9 +65,26 @@ export function createFigArchiveOperations(bytes: ArrayBuffer, info: () => FigAr
     componentPages: (componentIds: string[]) => figArchiveComponentUsePages(bytes, componentIds),
     recordPages: (recordIds: string[]) =>
       figArchiveRecordPages(bytes, recordIds).map((pageId) => pageId ?? null),
+    imagesNamedForFigma: () => figArchiveImagesNamedForFigma(bytes),
+    patchCanvas: (patch: FigRecordPatch) => preparePatchedFigCanvas(bytes, patch),
+    streamPatched: (canvasFig: Uint8Array, input: FigPatchedArchiveInput) =>
+      streamPatchedFigArchive(bytes, canvasFig, input),
     patch: async (patch: FigRecordPatch, input: FigPatchedArchiveInput) =>
       patchFigArchive(bytes, patch, input, await loadFigDataCompressor(input.compressionLevel))
   }
+}
+
+function compressPreparedCanvas(
+  prepared: PreparedPatchedFigCanvas,
+  input: Pick<FigPatchedArchiveInput, 'compressionLevel' | 'kind'>
+): Promise<Uint8Array> {
+  return compressFigCanvas({
+    schemaDeflated: prepared.schemaDeflated,
+    kiwiData: prepared.kiwiData,
+    figKiwiVersion: prepared.figKiwiVersion,
+    compressionLevel: input.compressionLevel,
+    kind: input.kind ?? prepared.kind
+  })
 }
 
 export function localFigArchive(
@@ -73,7 +97,11 @@ export function localFigArchive(
     info: async () => operations.info(),
     componentPages: async (componentIds) => operations.componentPages(componentIds),
     recordPages: async (recordIds) => operations.recordPages(recordIds),
-    patch: (patch, input) => operations.patch(patch, input),
+    imagesNamedForFigma: () => operations.imagesNamedForFigma(),
+    patch: async (patch, input) => {
+      const canvasFig = await compressPreparedCanvas(operations.patchCanvas(patch), input)
+      return operations.streamPatched(canvasFig, input)
+    },
     close: () => undefined
   }
 }
@@ -86,6 +114,8 @@ type ArchiveResponse = Extract<
       | 'archive-info-result'
       | 'component-pages-result'
       | 'record-pages-result'
+      | 'images-named-for-figma-result'
+      | 'patch-canvas-result'
       | 'patch-archive-result'
       | 'archive-error'
   }
@@ -96,6 +126,8 @@ const ARCHIVE_RESPONSES = new Set<FigSessionResponse['type']>([
   'archive-info-result',
   'component-pages-result',
   'record-pages-result',
+  'images-named-for-figma-result',
+  'patch-canvas-result',
   'patch-archive-result',
   'archive-error'
 ])
@@ -191,6 +223,22 @@ export function workerFigArchive(
       port.postMessage({ ...message, requestId }, transfer)
     })
   }
+  const askStream = (
+    buildMessage: (port: MessagePort) => DistributiveOmit<FigSessionRequest, 'requestId'>,
+    onFallback: (access: FigArchiveAccess) => Promise<ReadableStream<Uint8Array>>
+  ): Promise<ReadableStream<Uint8Array>> => {
+    const channel = new MessageChannel()
+    return ask(
+      buildMessage(channel.port2),
+      'patch-archive-result',
+      () => {
+        streaming++
+        return receiveStream(channel.port1, { signal: served.signal, onClose: streamClosed })
+      },
+      onFallback,
+      [channel.port2]
+    )
+  }
   return {
     original: () =>
       ask(
@@ -220,17 +268,33 @@ export function workerFigArchive(
         (response) => response.pageIds,
         (access) => access.recordPages(recordIds)
       ),
-    patch: (patch, input) => {
-      const channel = new MessageChannel()
-      return ask(
-        { type: 'patch-archive', patch, input, port: channel.port2 },
-        'patch-archive-result',
-        () => {
-          streaming++
-          return receiveStream(channel.port1, { signal: served.signal, onClose: streamClosed })
-        },
-        (access) => access.patch(patch, input),
-        [channel.port2]
+    imagesNamedForFigma: () =>
+      ask(
+        { type: 'images-named-for-figma' },
+        'images-named-for-figma-result',
+        (response) => response.named,
+        (access) => access.imagesNamedForFigma()
+      ),
+    patch: async (patch, input) => {
+      if (hasHostFigCanvasCompressor()) {
+        // Patch Kiwi in the worker, compress natively on the host's thread pool (e.g. Rust zstd),
+        // then stream the archive around the worker's unchanged images.
+        const prepared = await ask(
+          { type: 'patch-canvas', patch },
+          'patch-canvas-result',
+          (response) => response.canvas,
+          async () => null
+        )
+        if (!prepared) return (local ?? fallback()).patch(patch, input)
+        const canvasFig = await compressPreparedCanvas(prepared, input)
+        return askStream(
+          (streamPort) => ({ type: 'stream-patched', canvasFig, input, port: streamPort }),
+          (access) => access.patch(patch, input)
+        )
+      }
+      return askStream(
+        (streamPort) => ({ type: 'patch-archive', patch, input, port: streamPort }),
+        (access) => access.patch(patch, input)
       )
     },
     dropWorker: () => void toFallback(false),

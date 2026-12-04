@@ -3,7 +3,10 @@ import { expect, test } from 'bun:test'
 import { FigmaAPI, type FigmaInstanceNode } from '@open-pencil/core/figma-api'
 import type { SceneGraph } from '@open-pencil/scene-graph'
 import { instanceMainComponent } from '@open-pencil/scene-graph/instances'
-import { setInstanceOverride } from '@open-pencil/scene-graph/instances/overrides'
+import {
+  deleteDescendantOverrides,
+  setInstanceOverride
+} from '@open-pencil/scene-graph/instances/overrides'
 
 import { createEditor } from '#core/editor'
 
@@ -403,7 +406,7 @@ test('a layer in a removed nested instance takes no binding where no instance ho
   setInstanceOverride(pill.instanceOverrides, pill.id, label.id, 'boundVariables/opacity')
   graph.bindVariable(label.id, 'opacity', faded.id)
   // Only the nested Pill holds it, as a file saves an override on the instance that made it.
-  chip.instanceOverrides.descendants.delete(label.id)
+  deleteDescendantOverrides(chip.instanceOverrides, label.id)
   to('Large')
   to('Huge')
   expect(at('Pill').type).toBe('FRAME')

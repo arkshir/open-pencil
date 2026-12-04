@@ -1,6 +1,10 @@
 import { isGeneratedFrame } from '../generated'
 import type { SceneGraph } from '../graph'
-import { getInstanceOverride, setInstanceOverride } from '../instances/overrides'
+import {
+  deleteDescendantOverrides,
+  getInstanceOverride,
+  setInstanceOverride
+} from '../instances/overrides'
 import { cloneChildrenWithMapping } from '../instances/sync'
 import type { SceneNode } from '../types'
 import { applyBoundPaintColorsIn } from '../variables/paints'
@@ -72,7 +76,7 @@ export function claimSlotContent(
   graph.willChangeNode(instance)
   const overrides = instance.instanceOverrides
   for (const node of descendants(graph, frame, false)) {
-    overrides.descendants.delete(node.id)
+    deleteDescendantOverrides(overrides, node.id)
     if (node.type !== 'INSTANCE') {
       graph.updateNode(node.id, { componentId: null })
       continue
@@ -85,7 +89,7 @@ export function claimSlotContent(
       for (const [field, value] of fields)
         if (field !== 'sourceComponentId')
           setInstanceOverride(node.instanceOverrides, node.id, inner.id, field, value)
-      overrides.descendants.delete(inner.id)
+      deleteDescendantOverrides(overrides, inner.id)
     }
     graph.updateNode(node.id, { instanceOverrides: node.instanceOverrides })
   }

@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, jest, test } from 'bun:test'
 
 import { createDeferred } from '@open-pencil/std/async'
 
 import {
   claimFailureNotice,
   saveWithFeedback,
-  showSaveFailure
+  showSaveFailure,
+  startSaveProgress
 } from '@/app/document/io/save/feedback'
 import { toast } from '@/app/shell/ui'
 
@@ -192,5 +193,31 @@ describe('save feedback', () => {
       )
     ).resolves.toBe(false)
     expect(claimFailureNotice(key)).toBe(true)
+  })
+
+  test('startSaveProgress omits a byte label until bytes stream and updates as chunks arrive', async () => {
+    jest.useFakeTimers()
+    const progress = startSaveProgress()
+    try {
+      jest.advanceTimersByTime(1000)
+      expect(toast.toasts.value).toHaveLength(1)
+      expect(toast.toasts.value[0]?.progressLabel).toBeUndefined()
+
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(2048))
+          controller.close()
+        }
+      })
+      const reader = progress.track(source).getReader()
+      while (!(await reader.read()).done) {
+        // drain
+      }
+      expect(toast.toasts.value[0]?.progressLabel).toBe('2.0 KiB')
+    } finally {
+      progress.end()
+      jest.useRealTimers()
+    }
+    expect(toast.toasts.value).toHaveLength(0)
   })
 })

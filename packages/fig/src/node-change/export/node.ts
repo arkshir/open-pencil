@@ -934,7 +934,8 @@ function nodeDashPattern(node: SceneNode): number[] {
 function applyNodeVisualProps(
   context: SceneNodeToKiwiContext,
   node: SceneNode,
-  nc: KiwiNodeChange
+  nc: KiwiNodeChange,
+  includeFontDigest: boolean
 ): void {
   if (node.independentStrokeWeights) {
     nc.borderStrokeWeightsIndependent = true
@@ -960,7 +961,7 @@ function applyNodeVisualProps(
     if (effects.length > 0) nc.effects = effects
   }
 
-  if (node.type === 'TEXT') serializeText(context, node, nc)
+  if (node.type === 'TEXT') serializeText(context, node, nc, includeFontDigest)
 
   if (node.type !== 'VECTOR') nc.frameMaskDisabled = !node.clipsContent
   applySharedStyleProps(context, node, nc)
@@ -1075,7 +1076,7 @@ export function overridableNodeFields(
   const nc: KiwiNodeChange = {}
   if (node.blendMode !== 'PASS_THROUGH') nc.blendMode = node.blendMode
   applyNodeStateProps(node, nc)
-  applyNodeVisualProps({ ...context, fontDigestMap: undefined }, node, nc)
+  applyNodeVisualProps(context, node, nc, false)
   context.serializeLayoutProps(node, nc)
   applyVariableModes(context, node, nc)
   return nc
@@ -1119,7 +1120,7 @@ export function sceneNodeToKiwiWithContext(
     nc.resizeToFit = true
   }
   applyNodeStateProps(node, nc)
-  applyNodeVisualProps(context, node, nc)
+  applyNodeVisualProps(context, node, nc, true)
   applyComponentMetadata(context, node, nc, localIdCounter)
   applyDeletedFrom(context, node, nc, localIdCounter)
   applyInstancePayload(context, node, nc, localIdCounter)

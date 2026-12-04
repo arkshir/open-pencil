@@ -19,6 +19,7 @@ function styleKey(node: SceneNode): string | null {
 
 export class SharedStyleIndex {
   private readonly nodeIdsByStyleId = new Map<string, Set<string>>()
+  private readonly styleNodeIds = new Set<string>()
   private indexed: NodeMap | null = null
 
   constructor(private readonly nodes: () => NodeMap) {}
@@ -35,6 +36,17 @@ export class SharedStyleIndex {
       }
     }
     return undefined
+  }
+
+  /** Shared style nodes keyed by their non-empty `source.id`. */
+  *allStyleNodes(): IterableIterator<[string, SceneNode]> {
+    const nodes = this.current()
+    for (const id of this.styleNodeIds) {
+      const node = nodes.get(id)
+      if (node && node.sharedStyleType !== null && node.source.id) {
+        yield [node.source.id, node]
+      }
+    }
   }
 
   added(node: SceneNode): void {
@@ -71,6 +83,7 @@ export class SharedStyleIndex {
     const nodes = this.nodes()
     if (this.indexed !== nodes) {
       this.nodeIdsByStyleId.clear()
+      this.styleNodeIds.clear()
       for (const node of nodes.values()) {
         this.add(node)
       }
@@ -84,6 +97,7 @@ export class SharedStyleIndex {
     if (!key) {
       return
     }
+    this.styleNodeIds.add(node.id)
     let ids = this.nodeIdsByStyleId.get(key)
     if (!ids) {
       ids = new Set()
@@ -94,8 +108,12 @@ export class SharedStyleIndex {
 
   private remove(node: SceneNode): void {
     const key = styleKey(node)
-    const ids = key ? this.nodeIdsByStyleId.get(key) : undefined
-    if (!key || !ids) {
+    if (!key) {
+      return
+    }
+    this.styleNodeIds.delete(node.id)
+    const ids = this.nodeIdsByStyleId.get(key)
+    if (!ids) {
       return
     }
     ids.delete(node.id)

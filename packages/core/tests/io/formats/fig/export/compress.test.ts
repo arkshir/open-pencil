@@ -4,6 +4,7 @@ import { unzipSync } from 'fflate'
 
 import {
   exportFigFile,
+  parseFigFile,
   setFigCanvasCompressor,
   type FigCanvasParts
 } from '@open-pencil/core/io/formats/fig'
@@ -61,4 +62,28 @@ test('a host compressor gets only the document data, and the archive is written 
 test('without a host the export compresses the document data itself', async () => {
   const entries = unzipSync(await exportFigFile(new SceneGraph()))
   expect(new TextDecoder().decode(entries['canvas.fig'].subarray(0, 8))).toBe('fig-kiwi')
+})
+
+test('a patched save routes canvas compression through the host compressor and keeps archive images', async () => {
+  const { graph, image } = boardWithImage()
+  const initial = await exportFigFile(graph, { documentName: 'Board' })
+  const reopened = await parseFigFile(initial.slice().buffer)
+  const [card] = reopened.getChildren(reopened.getPages()[0].id)
+  reopened.updateNode(card.id, { name: 'Card renamed' })
+
+  const received: FigCanvasParts[] = []
+  let canvas: Uint8Array = new Uint8Array()
+  setFigCanvasCompressor(async (parts) => {
+    received.push(parts)
+    canvas = await buildFigCanvas(parts)
+    return canvas
+  })
+
+  const entries = unzipSync(await exportFigFile(reopened, { documentName: 'Board' }))
+
+  expect(received).toHaveLength(1)
+  expect(received[0].kind).toBe('board')
+  expect([...entries['canvas.fig']]).toEqual([...canvas])
+  const images = Object.keys(entries).filter((name) => name.startsWith('images/'))
+  expect(images.map((name) => entries[name])).toEqual([image])
 })

@@ -32,7 +32,8 @@ export function isPNG(bytes: Uint8Array): boolean {
   return imageHeader(bytes)?.type === 'image/png'
 }
 
-function hasUsablePNGDimensions(bytes: Uint8Array): boolean {
+/** Whether `bytes` hold a PNG larger than the 1×1 placeholder thumbnail. */
+export function hasUsablePNGDimensions(bytes: Uint8Array): boolean {
   const header = imageHeader(bytes)
   return header?.type === 'image/png' && header.width > 1 && header.height > 1
 }

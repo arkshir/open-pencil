@@ -6,13 +6,16 @@ import {
   exportFigFile,
   exportFigFileStream,
   populateFigPage,
-  stopFigReaderWorker
+  setFigCanvasCompressor,
+  stopFigReaderWorker,
+  type FigCanvasParts
 } from '@open-pencil/core/io/formats/fig'
 import { parseFigBuffer, readStreamBytes } from '@open-pencil/fig'
 import { initCodec } from '@open-pencil/kiwi/fig/codec'
 import { SceneGraph } from '@open-pencil/scene-graph'
 
 import { FigmaAPI } from '#core/figma-api'
+import { buildFigCanvas } from '#core/io/formats/fig/export/compress'
 import { parseFigFileViaWorker } from '#core/io/formats/fig/read'
 import {
   createFigPopulationWorker,
@@ -203,6 +206,33 @@ test('a layer named by its ID on a page not loaded yet is found through the work
     expect(await pendingReaderPageOfNode(opened, later.id)).toBe(second.id)
     expect((await figma.getNodeByIdAsync(later.id))?.characters).toBe('Second')
     expect(opened.getChildren(second.id)).toHaveLength(1)
+  } finally {
+    releaseFigPopulationWorker(opened)
+  }
+}, 20000)
+
+test('main-thread page recovery retires page loading while keeping the archive worker alive for patched saves', async () => {
+  const opened = await openViaWorker()
+  try {
+    const second = opened.getPages()[1]
+    expect(populateFigPage(opened, second.id)).toBe(true)
+    expect(createFigPopulationWorker(opened)).toBeNull()
+    // The archive worker is still alive and serves patched saves off-thread, including host compression.
+    const received: FigCanvasParts[] = []
+    setFigCanvasCompressor(async (parts) => {
+      received.push(parts)
+      return buildFigCanvas(parts)
+    })
+    try {
+      edit(opened)
+      expect(names(await exportFigFile(opened))).toContain('Edited again')
+      expect(received).toHaveLength(1)
+    } finally {
+      setFigCanvasCompressor(null)
+    }
+    // Stopping the reader worker later still cleanly tears down the shared archive worker.
+    stopFigReaderWorker(opened)
+    expect(names(await exportFigFile(opened))).toContain('Edited again')
   } finally {
     releaseFigPopulationWorker(opened)
   }

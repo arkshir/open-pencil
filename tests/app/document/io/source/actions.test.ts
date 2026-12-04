@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test, vi } from 'bun:test'
 
-import { exportFigFile, parseFigFile } from '@open-pencil/core/io/formats/fig'
+import { exportFigFile, isFigPagePending, parseFigFile } from '@open-pencil/core/io/formats/fig'
+import { parseFigBuffer, readFigArchiveMeta } from '@open-pencil/fig'
 import { initCodec } from '@open-pencil/kiwi/fig/codec'
 import { SceneGraph } from '@open-pencil/scene-graph'
 import { createDeferred } from '@open-pencil/std/async'
+import { expectDefined } from '@open-pencil/test-support/assert'
 import { asDouble } from '@open-pencil/test-support/doubles'
 import { libraryResourcesPastedTwice } from '@open-pencil/test-support/library'
 
@@ -173,5 +175,92 @@ describe('a save to storage that fails', () => {
     }
     expect(store.state.documentName).toBe('Checkout')
     expect(store.getStorageBinding()).toBeNull()
+  })
+})
+
+describe('saving a document with an unloaded Cover page', () => {
+  test('keeps the Cover thumbnail without overwriting it with the active page', async () => {
+    await initCodec()
+    const source = new SceneGraph()
+    const work = source.getPages()[0]
+    work.name = 'Work'
+    source.createNode('RECTANGLE', work.id, {
+      name: 'Work item',
+      x: 10,
+      y: 10,
+      width: 100,
+      height: 100
+    })
+    const cover = source.addPage('Cover')
+    source.createNode('FRAME', cover.id, {
+      name: 'Cover art',
+      x: 50,
+      y: 60,
+      width: 800,
+      height: 400
+    })
+    const originalBytes = await exportFigFile(source, {
+      renderHeadlessThumbnail: true,
+      documentName: 'Deck'
+    })
+    const originalParsed = parseFigBuffer(originalBytes.slice().buffer)
+    const originalMeta = readFigArchiveMeta(expectDefined(originalParsed.metaJSON))
+    if (!originalMeta.success) throw new Error('Expected valid meta.json')
+
+    const reopened = await parseFigFile(originalBytes.slice().buffer, { populate: 'first-page' })
+    const coverPage = expectDefined(reopened.getPages().find((page) => page.name === 'Cover'))
+    expect(isFigPagePending(reopened, coverPage.id)).toBe(true)
+
+    const savedBytes = createDeferred<Uint8Array>()
+    store = createEditorStore(reopened)
+    store.setDocumentSource('deck.fig', 'fig')
+    store.setKeptDocumentSource({
+      keep: async (file) => {
+        savedBytes.resolve(new Uint8Array(await file.arrayBuffer()))
+      }
+    })
+    const workItem = expectDefined(
+      [...store.graph.nodes.values()].find((node) => node.name === 'Work item')
+    )
+    store.graph.updateNode(workItem.id, { name: 'Work item edited' })
+
+    expect(await store.saveFigFile()).toBe(true)
+    expect(isFigPagePending(store.graph, coverPage.id)).toBe(true)
+    const savedParsed = parseFigBuffer((await savedBytes.promise).slice().buffer)
+    const savedMeta = readFigArchiveMeta(expectDefined(savedParsed.metaJSON))
+    if (!savedMeta.success) throw new Error('Expected valid saved meta.json')
+    expect(savedMeta.output.client_meta).toEqual(originalMeta.output.client_meta)
+    expect(savedParsed.thumbnailPNG).toEqual(originalParsed.thumbnailPNG)
+  })
+
+  test('yields an animation frame before running synchronous save work', async () => {
+    const rafQueue: FrameRequestCallback[] = []
+    const originalRaf = globalThis.requestAnimationFrame
+    globalThis.requestAnimationFrame = (cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    }
+    try {
+      let wrote = false
+      store = createEditorStore(new SceneGraph())
+      store.setDocumentSource('design.fig', 'fig')
+      store.setKeptDocumentSource({
+        keep: async () => {
+          wrote = true
+        }
+      })
+      store.markDocumentChanged()
+
+      const saving = store.saveFigFile()
+      await Promise.resolve()
+      expect(rafQueue).toHaveLength(1)
+      expect(wrote).toBe(false)
+
+      rafQueue[0](0)
+      expect(await saving).toBe(true)
+      expect(wrote).toBe(true)
+    } finally {
+      globalThis.requestAnimationFrame = originalRaf
+    }
   })
 })

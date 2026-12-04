@@ -8,14 +8,22 @@ import {
   type FigRecordFieldPatch
 } from '@open-pencil/fig'
 import { derivedSymbolDataOf, symbolDataOf } from '@open-pencil/fig/instance-overrides'
-import type { FigBlobTable, FigNodeChangeExportRuntime } from '@open-pencil/fig/node-change'
+import type {
+  FigBlobTable,
+  FigNodeChangeExportRuntime,
+  SceneNodeExportCache
+} from '@open-pencil/fig/node-change'
 import type { GUID } from '@open-pencil/kiwi/fig'
 import type { NodeChange } from '@open-pencil/kiwi/fig/codec'
 import { guidToString } from '@open-pencil/kiwi/fig/guid'
-import type { SceneGraph } from '@open-pencil/scene-graph'
+import { SceneGraph, type SceneNode } from '@open-pencil/scene-graph'
 
+import {
+  archiveRecordIdSet,
+  type ArchiveRecordOwners
+} from '#core/io/formats/fig/export/guid-index'
+import { hasExportScanDelta } from '#core/io/formats/fig/export/scan'
 import { prepareFigExport, type FigExportSetup } from '#core/io/formats/fig/export/setup'
-import { cloneSceneGraphForFigExport } from '#core/kiwi/fig/parse/transfer'
 import { archiveBaseline, type ArchiveBaseline } from '#core/kiwi/fig/session/archive/changes'
 
 /** Writes the records of these layers, as the patch writes the document's. */
@@ -28,57 +36,212 @@ export type RecordWriter = (
 const VARIABLE_TYPES = new Set(['VARIABLE', 'VARIABLE_SET'])
 
 /**
- * The document as the archive holds it, for the pages that have loaded: a copy with the layers
- * edits changed as they were, without the layers added since, and with the variables it opened
- * with. It shares the rest with the document, which it does not write to.
+ * Read-only overlay over a base `Map`, applying `overrides` and hiding `deleted` keys without
+ * copying untouched entries. Used to project the archive's baseline graph in O(edits).
+ */
+class OverlayMap<K, V> extends Map<K, V> {
+  constructor(
+    private readonly base: ReadonlyMap<K, V>,
+    private readonly overrides: ReadonlyMap<K, V>,
+    private readonly deleted: ReadonlySet<K>
+  ) {
+    super()
+  }
+
+  override get size(): number {
+    let count = this.base.size
+    for (const key of this.deleted) {
+      if (this.base.has(key) && !this.overrides.has(key)) count--
+    }
+    for (const key of this.overrides.keys()) {
+      if (!this.base.has(key)) count++
+    }
+    return count
+  }
+
+  override has(key: K): boolean {
+    if (this.overrides.has(key)) return true
+    if (this.deleted.has(key)) return false
+    return this.base.has(key)
+  }
+
+  override get(key: K): V | undefined {
+    const override = this.overrides.get(key)
+    if (override !== undefined || this.overrides.has(key)) return override
+    if (this.deleted.has(key)) return undefined
+    return this.base.get(key)
+  }
+
+  override *entries(): MapIterator<[K, V]> {
+    for (const [key, value] of this.base) {
+      if (this.overrides.has(key) || this.deleted.has(key)) continue
+      yield [key, value]
+    }
+    for (const entry of this.overrides) {
+      yield entry
+    }
+  }
+
+  override *keys(): MapIterator<K> {
+    for (const [key] of this.entries()) yield key
+  }
+
+  override *values(): MapIterator<V> {
+    for (const [, value] of this.entries()) yield value
+  }
+
+  override [Symbol.iterator](): MapIterator<[K, V]> {
+    return this.entries()
+  }
+
+  override forEach(
+    callbackfn: (value: V, key: K, map: Map<K, V>) => void,
+    thisArg?: unknown
+  ): void {
+    for (const [key, value] of this.entries()) {
+      callbackfn.call(thisArg, value, key, this)
+    }
+  }
+
+  override set(): this {
+    throw new Error('OverlayMap is read-only')
+  }
+
+  override delete(): boolean {
+    throw new Error('OverlayMap is read-only')
+  }
+
+  override clear(): void {
+    throw new Error('OverlayMap is read-only')
+  }
+}
+
+/**
+ * Incremental `instanceIndex` view for `archivedGraph`: shares `source.instanceIndex` directly
+ * when no edited or created layer changed instance membership, and overlays only affected
+ * component keys otherwise.
+ */
+function archivedInstanceIndex(
+  source: SceneGraph,
+  baseline: ArchiveBaseline
+): Map<string, Set<string>> {
+  const removed = new Map<string, Set<string>>()
+  const added = new Map<string, Set<string>>()
+  const record = (map: Map<string, Set<string>>, componentId: string, instanceId: string) => {
+    let set = map.get(componentId)
+    if (!set) {
+      set = new Set()
+      map.set(componentId, set)
+    }
+    set.add(instanceId)
+  }
+  for (const id of baseline.created) {
+    const current = source.nodes.get(id)
+    if (current?.type === 'INSTANCE' && current.componentId)
+      record(removed, current.componentId, id)
+  }
+  for (const [id, before] of baseline.before) {
+    const current = source.nodes.get(id)
+    const currentComponent = current?.type === 'INSTANCE' ? current.componentId : null
+    const previousComponent = before.type === 'INSTANCE' ? before.componentId : null
+    if (currentComponent === previousComponent) continue
+    if (currentComponent) record(removed, currentComponent, id)
+    if (previousComponent) record(added, previousComponent, id)
+  }
+  if (removed.size === 0 && added.size === 0) return source.instanceIndex
+
+  const overrides = new Map<string, Set<string>>()
+  const deleted = new Set<string>()
+  const affected = new Set([...removed.keys(), ...added.keys()])
+  for (const componentId of affected) {
+    const next = new Set(source.instanceIndex.get(componentId))
+    for (const id of removed.get(componentId) ?? []) next.delete(id)
+    for (const id of added.get(componentId) ?? []) next.add(id)
+    if (next.size > 0) overrides.set(componentId, next)
+    else deleted.add(componentId)
+  }
+  return new OverlayMap(source.instanceIndex, overrides, deleted)
+}
+
+/**
+ * The document as the archive holds it, for the pages that have loaded: a read-only overlay with
+ * the layers edits changed as they were, without the layers added since, and with the variables
+ * and settings it opened with. Untouched layers stay shared with `source` without cloning.
  */
 function archivedGraph(source: SceneGraph, baseline: ArchiveBaseline): SceneGraph {
-  const graph = cloneSceneGraphForFigExport(source)
-  for (const id of baseline.created) graph.nodes.delete(id)
-  for (const [id, node] of baseline.before) graph.nodes.set(id, structuredClone(node))
-  graph.instanceIndex = new Map()
-  for (const node of graph.nodes.values()) {
-    if (node.type !== 'INSTANCE' || !node.componentId) continue
-    const instances = graph.instanceIndex.get(node.componentId) ?? new Set<string>()
-    instances.add(node.id)
-    graph.instanceIndex.set(node.componentId, instances)
-  }
-  graph.variables = new Map(
-    [...baseline.variables].map(([id, variable]) => [id, structuredClone(variable)])
-  )
-  graph.variableCollections = new Map(structuredClone(baseline.collections))
+  const graph = new SceneGraph()
+  graph.rootId = source.rootId
+  graph.nodes = new OverlayMap<string, SceneNode>(source.nodes, baseline.before, baseline.created)
+  graph.images = source.images
+  graph.instanceIndex = archivedInstanceIndex(source, baseline)
+  graph.connectorIds = source.connectorIds
+  graph.variables = new Map(baseline.variables)
+  graph.variableCollections = new Map(baseline.collections)
+  graph.figKiwiVersion = source.figKiwiVersion
+  graph.figSchemaDeflated = source.figSchemaDeflated
   // The document record compares with the settings the archive saved, as the layers do.
   graph.documentColorSpace = baseline.settings.colorSpace
-  graph.enabledLibraries = new Map(structuredClone(baseline.settings.libraries))
+  graph.documentKind = source.documentKind
+  graph.enabledLibraries = new Map(baseline.settings.libraries)
   return graph
+}
+
+/** Whether `baseline` created, deleted, or modified any shared style layer. */
+export function hasSharedStyleDelta(source: SceneGraph, baseline: ArchiveBaseline): boolean {
+  for (const id of baseline.created) {
+    if (source.nodes.get(id)?.sharedStyleType) return true
+  }
+  for (const [id, before] of baseline.before) {
+    if (before.sharedStyleType || source.nodes.get(id)?.sharedStyleType) return true
+  }
+  return false
+}
+
+export interface NarrowFieldsInput {
+  source: SceneGraph
+  runtime: FigNodeChangeExportRuntime
+  info: FigArchiveRecordInfo
+  owners: ArchiveRecordOwners
+  written: readonly NodeChange[]
+  blobs: FigBlobTable
+  liveSetup: FigExportSetup
+  write: RecordWriter
 }
 
 /** The records the archived document writes, by GUID, for the records of these layers. */
 async function baselineRecords(
-  source: SceneGraph,
-  runtime: FigNodeChangeExportRuntime,
-  info: FigArchiveRecordInfo,
-  recordOwners: ReadonlyMap<string, string>,
-  guids: ReadonlySet<string>,
-  blobs: FigBlobTable,
-  write: RecordWriter
+  input: Omit<NarrowFieldsInput, 'written'>,
+  guids: ReadonlySet<string>
 ): Promise<Map<string, NodeChange> | null> {
+  const { source, runtime, info, owners, blobs, liveSetup, write } = input
   const baseline = archiveBaseline(source)
   if (!baseline) return null
   const graph = archivedGraph(source, baseline)
-  const setup = await prepareFigExport(graph, runtime, {
-    nextLocalId: info.nextLocalId,
-    blobs,
-    recordOwners,
-    archiveRecordIds: info.recordIds
-  })
   // A layer loaded after an edit has no state before it to compare with, so it is written whole.
   const ids = new Set(
     [...guids].flatMap((guid) => {
-      const id = recordOwners.get(guid)
+      const id = owners.byGuid.get(guid)
       return id && graph.nodes.has(id) && !baseline.loadedAfterEdits.has(id) ? [id] : []
     })
   )
+  // Reuse the live graph's static style maps when no style layer changed, keeping `resolvedNodes`
+  // separate so baseline variable values resolve against the archived variables and modes.
+  const exportCache: SceneNodeExportCache = hasSharedStyleDelta(source, baseline)
+    ? {}
+    : {
+        styleReferences: liveSetup.exportCache.styleReferences,
+        styleNodeIds: liveSetup.exportCache.styleNodeIds,
+        textStyles: liveSetup.exportCache.textStyles
+      }
+  const setup = await prepareFigExport(graph, runtime, {
+    nextLocalId: info.nextLocalId,
+    blobs,
+    recordOwners: owners,
+    archiveRecordIds: info.recordIds,
+    scopedRecordIds: ids,
+    scan: hasExportScanDelta(source, baseline, info.nextLocalId) ? undefined : liveSetup.scan,
+    exportCache
+  })
   const records = write(graph, setup, ids)
   if (!records) return null
   return new Map(
@@ -186,25 +349,17 @@ function changedFields(saved: NodeChange, record: NodeChange): FigRecordFieldPat
  * compares equal, whatever order the writes made it in.
  */
 export async function narrowToChangedFields(
-  source: SceneGraph,
-  runtime: FigNodeChangeExportRuntime,
-  info: FigArchiveRecordInfo,
-  recordOwners: ReadonlyMap<string, string>,
-  written: readonly NodeChange[],
-  blobs: FigBlobTable,
-  write: RecordWriter
+  input: NarrowFieldsInput
 ): Promise<{ records: NodeChange[]; fields: FigRecordFieldPatch[] }> {
-  const archived = new Set(info.recordIds)
+  const { info, written } = input
+  const archived = archiveRecordIdSet(info.recordIds)
   const guids = new Set(
     written.flatMap((record) => {
       const id = record.guid ? guidToString(record.guid) : null
       return id && archived.has(id) ? [id] : []
     })
   )
-  const baseline =
-    guids.size > 0
-      ? await baselineRecords(source, runtime, info, recordOwners, guids, blobs, write)
-      : null
+  const baseline = guids.size > 0 ? await baselineRecords(input, guids) : null
   const records: NodeChange[] = []
   const fields: FigRecordFieldPatch[] = []
   for (const record of written) {

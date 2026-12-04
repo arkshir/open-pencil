@@ -2,7 +2,10 @@ import { expect, test } from 'bun:test'
 
 import { SceneGraph } from '@open-pencil/scene-graph'
 import { readBehaviour, withBehaviour } from '@open-pencil/scene-graph/behaviours'
-import { variableModeOverrideField } from '@open-pencil/scene-graph/instances/overrides'
+import {
+  setInstanceOverride,
+  variableModeOverrideField
+} from '@open-pencil/scene-graph/instances/overrides'
 import { prepareNodeTransfer, type NodeTransferReferences } from '@open-pencil/scene-graph/transfer'
 
 const references = (): NodeTransferReferences => ({
@@ -61,7 +64,13 @@ test('node preparation fails on missing runtime references before destination mu
 test('node preparation remaps the collection a mode override is keyed by', () => {
   const graph = new SceneGraph()
   const node = graph.createNode('INSTANCE', graph.getPages()[0].id, { componentId: 'component' })
-  node.instanceOverrides.self.set(variableModeOverrideField('set'), true)
+  setInstanceOverride(
+    node.instanceOverrides,
+    node.id,
+    node.id,
+    variableModeOverrideField('set'),
+    true
+  )
   const result = prepareNodeTransfer(node, references())
   expect(result.instanceOverrides?.self).toEqual(
     new Map<string, unknown>([[variableModeOverrideField('new-set'), true]])

@@ -6,7 +6,13 @@ import { reapplyComponentPropertyAssignments } from '../components/properties'
 import type { SceneGraph } from '../graph'
 import type { SceneNode } from '../types'
 import { instanceMainComponent } from './main-component'
-import { overriddenAssignmentId, overriddenBindingField } from './overrides'
+import {
+  deleteDescendantOverrides,
+  overriddenAssignmentId,
+  overriddenBindingField,
+  setDescendantOverrides,
+  setSelfOverrides
+} from './overrides'
 
 /** Where a switch runs: the switched instance and the instances enclosing the layers it changes. */
 export interface OverrideScope {
@@ -142,7 +148,7 @@ function takeOverrides(
     const fields = owner.instanceOverrides.descendants.get(node.id)
     if (!fields) continue
     scope.willChange(owner)
-    owner.instanceOverrides.descendants.delete(node.id)
+    deleteDescendantOverrides(owner.instanceOverrides, node.id)
     const kept = snapshot(scope.graph, node, { id: owner.id }, false, fields)
     if (kept) taken.push(kept)
   }
@@ -242,8 +248,8 @@ function giveOverrides(scope: OverrideScope, copy: SceneNode, saved: readonly Ke
       ? owner.instanceOverrides.self
       : owner.instanceOverrides.descendants.get(node.id)
     const merged = new Map([...(own ?? []), ...fields])
-    if (self) owner.instanceOverrides.self = merged
-    else owner.instanceOverrides.descendants.set(node.id, merged)
+    if (self) setSelfOverrides(owner.instanceOverrides, merged)
+    else setDescendantOverrides(owner.instanceOverrides, node.id, merged)
     Object.assign(values, structuredClone(shown))
   }
   const { boundVariables, scales } = keptBindings(node, kept)

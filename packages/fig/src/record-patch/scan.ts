@@ -10,7 +10,8 @@ import {
   type RuntimeCodec
 } from '@open-pencil/kiwi/schema-runtime'
 
-import { readFigArchiveParts } from '../archive'
+import { readFigArchiveCanvasParts } from '../archive'
+import { sameBytes } from '../node-change/blobs'
 import { guidKey, type RecordEntry } from './entry'
 
 type RecordHead = Omit<RecordEntry<Uint8Array>, 'value'> & {
@@ -107,14 +108,24 @@ export function scanMessage(
   return scanned
 }
 
-/** The runtime codec of an archive's own schema. */
+const MAX_CACHED_ARCHIVE_CODECS = 8
+const cachedArchiveCodecs: Array<{ schemaDeflated: Uint8Array; codec: RuntimeCodec }> = []
+
+/** The runtime codec of an archive's own schema, reused across saves with the same schema. */
 export function archiveCodec(schemaDeflated: Uint8Array): RuntimeCodec {
-  return compileSchema(decodeBinarySchema(new ByteBuffer(inflateSync(schemaDeflated))))
+  const existing = cachedArchiveCodecs.find((entry) =>
+    sameBytes(entry.schemaDeflated, schemaDeflated)
+  )
+  if (existing) return existing.codec
+  const codec = compileSchema(decodeBinarySchema(new ByteBuffer(inflateSync(schemaDeflated))))
+  if (cachedArchiveCodecs.length >= MAX_CACHED_ARCHIVE_CODECS) cachedArchiveCodecs.shift()
+  cachedArchiveCodecs.push({ schemaDeflated: schemaDeflated.slice(), codec })
+  return codec
 }
 
 /** An encoded archive's records with only the fields the page lookups read. */
 export function scannedRecords(bytes: ArrayBuffer): NodeChange[] {
-  const parts = readFigArchiveParts(bytes)
+  const parts = readFigArchiveCanvasParts(bytes)
   const codec = archiveCodec(parts.schemaDeflated)
   const scanned = scanMessage(codec, parts.dataRaw, true)
   return scanned.records.map(

@@ -45,7 +45,7 @@ export function assignVariableGuid(
   id: string,
   localIdCounter: { value: number },
   assignedGuidValues: Set<string>,
-  nodeSourceGuidValues: Set<string>,
+  nodeSourceGuidValues: Pick<ReadonlySet<string>, 'has'>,
   keepsGuid: (id: string) => boolean = () => true
 ): GUID {
   const own = keepsGuid(id) ? parseGuidOrNull(id) : null
@@ -64,7 +64,7 @@ export function assignVariableGuids(
   varIdToGuid: Map<string, GUID>,
   modeIdToGuid: Map<string, GUID>,
   assignedGuidValues: Set<string>,
-  nodeSourceGuidValues: Set<string>,
+  nodeSourceGuidValues: Pick<ReadonlySet<string>, 'has'>,
   keepsGuid?: (id: string) => boolean
 ): void {
   for (const [colId, col] of graph.variableCollections) {

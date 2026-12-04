@@ -52,6 +52,7 @@ export function openReaderSession(
     /** Records skipped so far, including those of pages loaded later. */
     diagnostics,
     checkpoint: () => session.checkpoint(),
+    allPagesLoaded: () => session.allPagesLoaded(),
     graph: session.graph,
     pages,
     /** `onProgress` is called as the load advances, as `loadPage` calls it. */

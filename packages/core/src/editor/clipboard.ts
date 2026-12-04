@@ -12,6 +12,7 @@ import {
   keepUsedMainComponents,
   usedMainComponents
 } from '@open-pencil/scene-graph/instances'
+import { remapDescendantOverrideTargets } from '@open-pencil/scene-graph/instances/overrides'
 import type { Rect, Vector } from '@open-pencil/scene-graph/primitives'
 import { layerImageHashes } from '@open-pencil/scene-graph/transfer'
 import { keepPastedBoundPaints, type AppliedBoundPaints } from '@open-pencil/scene-graph/variables'
@@ -61,6 +62,27 @@ export function duplicateNode(
     return ctx.graph.createInstance(node.id, parentId, { name: node.name, ...position })
   }
   return ctx.graph.cloneTree(node.id, parentId, { name: node.name, ...position })
+}
+
+function remapPastedReferences(
+  graph: EditorContext['graph'],
+  copiedIds: ReadonlyMap<string, string>
+): void {
+  for (const id of copiedIds.values()) {
+    const node = graph.getNode(id)
+    if (!node) continue
+    const componentId = node.componentId ? copiedIds.get(node.componentId) : undefined
+    const instanceOverrides = remapDescendantOverrideTargets(
+      node.instanceOverrides,
+      (target) => copiedIds.get(target) ?? target
+    )
+    if (componentId !== undefined || instanceOverrides !== node.instanceOverrides) {
+      graph.updateNode(id, {
+        componentId: componentId ?? node.componentId,
+        instanceOverrides
+      })
+    }
+  }
 }
 
 export function createClipboardActions(ctx: EditorContext) {
@@ -289,21 +311,7 @@ export function createClipboardActions(ctx: EditorContext) {
     for (const dependency of dependencies)
       dependencyRootIds.push(createNodeTree(dependency, ctx.state.currentPageId))
     for (const node of nodes) created.push(createNodeTree(node, pasteTarget))
-    for (const id of copiedIds.values()) {
-      const node = ctx.graph.getNode(id)
-      if (!node) continue
-      const componentId = node.componentId ? copiedIds.get(node.componentId) : undefined
-      const instanceOverrides = {
-        self: node.instanceOverrides.self,
-        descendants: new Map(
-          [...node.instanceOverrides.descendants].map(([target, fields]) => [
-            copiedIds.get(target) ?? target,
-            fields
-          ])
-        )
-      }
-      ctx.graph.updateNode(id, { componentId: componentId ?? node.componentId, instanceOverrides })
-    }
+    remapPastedReferences(ctx.graph, copiedIds)
     keepPastedBoundPaints(ctx.graph, copiedIds, applied)
     if (dependencyRootIds.length > 0) {
       const snapshots = collectSubtrees(ctx.graph, dependencyRootIds)

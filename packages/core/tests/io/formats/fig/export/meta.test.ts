@@ -4,7 +4,7 @@ import { omit } from 'es-toolkit'
 import { unzipSync } from 'fflate'
 import * as v from 'valibot'
 
-import { SkiaRenderer } from '@open-pencil/core/canvas'
+import { withOffscreenRenderer } from '@open-pencil/core/canvas'
 import { getCanvasKit } from '@open-pencil/core/canvaskit'
 import { FigmaAPI } from '@open-pencil/core/figma-api'
 import { exportFigFile, parseFigFile } from '@open-pencil/core/io/formats/fig'
@@ -120,13 +120,11 @@ describe('.fig meta.json', () => {
 
     const ck = await getCanvasKit()
 
-    const renderer = new SkiaRenderer(ck, expectDefined(ck.MakeSurface(1, 1), 'surface'))
+    await withOffscreenRenderer(ck, async (renderer) => {
+      renderer.renderSceneToCanvas = () => {
+        throw new Error('Preview renderer unavailable')
+      }
 
-    renderer.renderSceneToCanvas = () => {
-      throw new Error('Preview renderer unavailable')
-    }
-
-    try {
       const saved = await exportFigFile(graph, { ck, renderer, pageId })
 
       const reopened = await parseFigFile(saved.slice().buffer, { populate: 'first-page' })
@@ -140,9 +138,7 @@ describe('.fig meta.json', () => {
       expect(thumbnailSize).toEqual({ width: 1, height: 1 })
 
       expect(meta.client_meta.thumbnail_size).toEqual(thumbnailSize)
-    } finally {
-      renderer.destroy()
-    }
+    })
   })
 
   test('a reopened file keeps its meta.json until an edit writes a new one', async () => {
@@ -190,5 +186,213 @@ describe('.fig meta.json', () => {
       file_name: 'Landing copy'
     })
     expect(omit(unzipSync(renamed), ['meta.json'])).toEqual(omit(unzipSync(saved), ['meta.json']))
+  })
+
+  test('editing a non-thumbnail page reuses the archive thumbnail without re-rendering', async () => {
+    const { graph, pageId } = landingPage()
+    const second = graph.addPage('Details')
+    const detail = graph.createNode('RECTANGLE', second.id, {
+      name: 'Detail',
+      width: 100,
+      height: 50
+    })
+    const saved = await exportFigFile(graph, {
+      pageId,
+      renderHeadlessThumbnail: true,
+      documentName: 'Landing'
+    })
+    const reopened = await parseFigFile(saved.slice().buffer, { populate: 'all' })
+    const reopenedDetail = expectDefined(
+      [...reopened.nodes.values()].find((node) => node.name === detail.name)
+    )
+    reopened.updateNode(reopenedDetail.id, { name: 'Detail updated' })
+
+    const ck = await getCanvasKit()
+    let rendered = 0
+    await withOffscreenRenderer(ck, async (renderer) => {
+      renderer.renderSceneToCanvas = () => {
+        rendered += 1
+      }
+      const patched = await exportFigFile(reopened, {
+        ck,
+        renderer,
+        documentName: 'Landing v2'
+      })
+      expect(rendered).toBe(0)
+      const original = readArchive(saved)
+      const updated = readArchive(patched)
+      expect(updated.meta.file_name).toBe('Landing v2')
+      expect(updated.meta.client_meta).toEqual(original.meta.client_meta)
+      expect(unzipSync(patched)['thumbnail.png']).toEqual(unzipSync(saved)['thumbnail.png'])
+
+      // Deleting a top-level layer on a non-thumbnail page also keeps the archive thumbnail.
+      reopened.deleteNode(reopenedDetail.id)
+      const afterDelete = await exportFigFile(reopened, {
+        ck,
+        renderer,
+        documentName: 'Landing v2'
+      })
+      expect(rendered).toBe(0)
+      expect(unzipSync(afterDelete)['thumbnail.png']).toEqual(unzipSync(saved)['thumbnail.png'])
+    })
+  })
+
+  test('deleting or reparenting a Set as thumbnail frame on another page re-renders the thumbnail', async () => {
+    const { graph, pageId } = landingPage()
+    const second = graph.addPage('Details')
+    const cover = graph.createNode('FRAME', second.id, {
+      name: 'Cover',
+      x: 10,
+      y: 20,
+      width: 200,
+      height: 100
+    })
+    const wrapper = graph.createNode('FRAME', second.id, {
+      name: 'Wrapper',
+      x: 300,
+      y: 20,
+      width: 250,
+      height: 150
+    })
+    setDocumentThumbnail(graph, cover.id)
+    const saved = await exportFigFile(graph, {
+      pageId,
+      renderHeadlessThumbnail: true,
+      documentName: 'Landing'
+    })
+    expect(readArchive(saved).meta.client_meta.render_coordinates).toEqual({
+      x: 10,
+      y: 20,
+      width: 200,
+      height: 100
+    })
+
+    // Reparenting the thumbnail frame into another frame disqualifies it without touching rootId.
+    const forReparent = await parseFigFile(saved.slice().buffer, { populate: 'all' })
+    const reparentCover = expectDefined(
+      [...forReparent.nodes.values()].find((node) => node.name === cover.name)
+    )
+    const reparentWrapper = expectDefined(
+      [...forReparent.nodes.values()].find((node) => node.name === wrapper.name)
+    )
+    forReparent.reparentNode(reparentCover.id, reparentWrapper.id)
+    const afterReparent = await exportFigFile(forReparent, {
+      renderHeadlessThumbnail: true,
+      documentName: 'Landing'
+    })
+    expect(readArchive(afterReparent).meta.client_meta.render_coordinates).toEqual({
+      x: 49,
+      y: 3,
+      width: 345,
+      height: 308
+    })
+
+    // Deleting the thumbnail frame on a non-default page also invalidates the saved preview.
+    const forDelete = await parseFigFile(saved.slice().buffer, { populate: 'all' })
+    const deleteCover = expectDefined(
+      [...forDelete.nodes.values()].find((node) => node.name === cover.name)
+    )
+    forDelete.deleteNode(deleteCover.id)
+    const afterDelete = await exportFigFile(forDelete, {
+      renderHeadlessThumbnail: true,
+      documentName: 'Landing'
+    })
+    expect(readArchive(afterDelete).meta.client_meta.render_coordinates).toEqual({
+      x: 49,
+      y: 3,
+      width: 345,
+      height: 308
+    })
+  })
+
+  test('neutral component edit hydrates a pending Cover page before re-rendering its thumbnail', async () => {
+    const graph = new SceneGraph()
+    const library = graph.getPages()[0]
+    library.name = 'Library'
+    const card = graph.createNode('COMPONENT', library.id, {
+      name: 'Card',
+      width: 200,
+      height: 120
+    })
+    graph.createNode('RECTANGLE', card.id, {
+      name: 'Body',
+      width: 160,
+      height: 80,
+      fills: [{ type: 'SOLID', color: { r: 1, g: 0, b: 0, a: 1 }, opacity: 1, visible: true }]
+    })
+    const cover = graph.addPage('Cover')
+    expectDefined(
+      graph.createInstance(card.id, cover.id, { name: 'Cover card', x: 24, y: 16 }),
+      'cover instance'
+    )
+    const saved = await exportFigFile(graph, {
+      renderHeadlessThumbnail: true,
+      documentName: 'Kit'
+    })
+    const original = readArchive(saved)
+    expect(original.thumbnailSize.width).toBeGreaterThan(1)
+    expect(original.meta.client_meta.render_coordinates).toEqual({
+      x: 24,
+      y: 16,
+      width: 200,
+      height: 120
+    })
+
+    // Reopen with only the Library page loaded so Cover is pending.
+    const reopened = await parseFigFile(saved.slice().buffer, { populate: 'first-page' })
+    const body = expectDefined([...reopened.nodes.values()].find((node) => node.name === 'Body'))
+    reopened.updateNode(body.id, { opacity: 0.25 })
+
+    const updated = await exportFigFile(reopened, {
+      renderHeadlessThumbnail: true,
+      documentName: 'Kit'
+    })
+    const updatedArchive = readArchive(updated)
+    // Cover was hydrated and rendered (not replaced with a 1×1 placeholder) and differs visually.
+    expect(updatedArchive.thumbnailSize.width).toBeGreaterThan(1)
+    expect(updatedArchive.meta.client_meta.render_coordinates).toEqual(
+      original.meta.client_meta.render_coordinates
+    )
+    expect(unzipSync(updated)['thumbnail.png']).not.toEqual(unzipSync(saved)['thumbnail.png'])
+  })
+
+  test('reparenting a layer out of a component used on the thumbnail page re-renders the thumbnail', async () => {
+    const graph = new SceneGraph()
+    const library = graph.getPages()[0]
+    library.name = 'Library'
+    const card = graph.createNode('COMPONENT', library.id, {
+      name: 'Card',
+      width: 200,
+      height: 120
+    })
+    graph.createNode('RECTANGLE', card.id, {
+      name: 'Badge',
+      width: 80,
+      height: 40,
+      fills: [{ type: 'SOLID', color: { r: 0, g: 0.4, b: 1, a: 1 }, opacity: 1, visible: true }]
+    })
+    const cover = graph.addPage('Cover')
+    expectDefined(graph.createInstance(card.id, cover.id, { name: 'Cover card' }), 'cover instance')
+    const saved = await exportFigFile(graph, {
+      renderHeadlessThumbnail: true,
+      documentName: 'Kit'
+    })
+
+    const reopened = await parseFigFile(saved.slice().buffer, { populate: 'all' })
+    const reopenedLibrary = expectDefined(
+      reopened.getPages().find((page) => page.name === 'Library')
+    )
+    const badge = expectDefined([...reopened.nodes.values()].find((node) => node.name === 'Badge'))
+    reopened.reparentNode(badge.id, reopenedLibrary.id)
+
+    const ck = await getCanvasKit()
+    let rendered = 0
+    await withOffscreenRenderer(ck, async (renderer) => {
+      renderer.renderSceneToCanvas = () => {
+        rendered += 1
+      }
+      await exportFigFile(reopened, { ck, renderer, documentName: 'Kit' })
+    })
+    expect(rendered).toBeGreaterThan(0)
   })
 })

@@ -2,7 +2,8 @@ import type {
   FigArchiveRecordInfo,
   FigPatchedArchiveInput,
   FigRecordPatch,
-  FigSessionCheckpoint
+  FigSessionCheckpoint,
+  PreparedPatchedFigCanvas
 } from '@open-pencil/fig'
 import type { FigPageManifestEntry } from '@open-pencil/kiwi/fig'
 import type { SceneNode } from '@open-pencil/scene-graph'
@@ -69,10 +70,30 @@ export interface FigSessionRecordPagesRequest {
   recordIds: string[]
 }
 
+export interface FigSessionImagesNamedRequest {
+  type: 'images-named-for-figma'
+  requestId: string
+}
+
 export interface FigSessionPatchArchiveRequest {
   type: 'patch-archive'
   requestId: string
   patch: FigRecordPatch
+  input: FigPatchedArchiveInput
+  /** Where the patched archive streams, transferred: `receiveStream` reads it there. */
+  port: MessagePort
+}
+
+export interface FigSessionPatchCanvasRequest {
+  type: 'patch-canvas'
+  requestId: string
+  patch: FigRecordPatch
+}
+
+export interface FigSessionStreamPatchedRequest {
+  type: 'stream-patched'
+  requestId: string
+  canvasFig: Uint8Array
   input: FigPatchedArchiveInput
   /** Where the patched archive streams, transferred: `receiveStream` reads it there. */
   port: MessagePort
@@ -100,7 +121,10 @@ export type FigSessionRequest =
   | FigSessionArchiveInfoRequest
   | FigSessionComponentPagesRequest
   | FigSessionRecordPagesRequest
+  | FigSessionImagesNamedRequest
   | FigSessionPatchArchiveRequest
+  | FigSessionPatchCanvasRequest
+  | FigSessionStreamPatchedRequest
   | FigSessionRetireRequest
   | FigSessionCancelRequest
   | FigSessionDisposeRequest
@@ -115,6 +139,8 @@ export type FigSessionResponse =
       archiveInfo?: FigArchiveRecordInfo
       /** A copy of the archive, transferred, for the main thread to recover pages from. */
       archive?: ArrayBuffer
+      /** Every page in the archive loaded on open; the worker retained no session. */
+      complete?: boolean
       error?: string
     }
   | {
@@ -122,6 +148,8 @@ export type FigSessionResponse =
       requestId: string
       baseRevision: number
       populated: boolean
+      /** Every page in the archive is now loaded; the client retires the session once pending loads settle. */
+      complete?: boolean
       checkpoint?: FigSessionCheckpoint
       delta: FigPopulationDelta
     }
@@ -137,6 +165,8 @@ export type FigSessionResponse =
   | { type: 'archive-info-result'; requestId: string; info: FigArchiveRecordInfo }
   | { type: 'component-pages-result'; requestId: string; pageIds: string[] }
   | { type: 'record-pages-result'; requestId: string; pageIds: (string | null)[] }
+  | { type: 'images-named-for-figma-result'; requestId: string; named: boolean }
+  | { type: 'patch-canvas-result'; requestId: string; canvas: PreparedPatchedFigCanvas }
   /** The archive is patched and streaming on the request's port. */
   | { type: 'patch-archive-result'; requestId: string }
   | { type: 'archive-error'; requestId: string; error: string }

@@ -42,19 +42,23 @@ export function failingPopulationWorker(): Worker {
 export function populationPort() {
   const requests: FigSessionPopulateRequest[] = []
   const edits: FigGraphEdits[] = []
-  let terminated = false
+  const counts = { retire: 0, dispose: 0, close: 0, terminate: 0 }
   const port = {
     onmessage: null as ((event: MessageEvent<FigSessionResponse>) => void) | null,
     start: () => undefined,
-    close: () => undefined,
+    close: () => {
+      counts.close++
+    },
     postMessage(message: FigSessionRequest) {
       if (message.type === 'populate') requests.push(message)
       if (message.type === 'edits') edits.push(structuredClone(message.edits))
+      if (message.type === 'retire') counts.retire++
+      if (message.type === 'dispose') counts.dispose++
     }
   }
   const worker = {
     terminate: () => {
-      terminated = true
+      counts.terminate++
     },
     postMessage: () => undefined,
     onerror: null,
@@ -73,6 +77,8 @@ export function populationPort() {
     send(data: FigSessionResponse) {
       port.onmessage?.(new MessageEvent<FigSessionResponse>('message', { data }))
     },
-    terminated: () => terminated
+    counts: () => ({ ...counts }),
+    retired: () => counts.retire > 0,
+    terminated: () => counts.terminate > 0
   }
 }

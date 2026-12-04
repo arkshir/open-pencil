@@ -49,11 +49,10 @@ export interface KiwiSymbolOverridePayload {
 /** Library styles by source id, built once with the rest of the context. */
 export function buildStyleReferences(graph: SceneGraph): ReadonlyMap<string, StyleReference> {
   const references = new Map<string, StyleReference>()
-  for (const node of graph.getAllNodes()) {
-    if (node.sharedStyleType === null || !node.source.id) continue
+  for (const [id, node] of sharedStyleLayers(graph)) {
     const raw = effectiveFigmaRawNodeFields(node)
     if (typeof raw.key !== 'string') continue
-    references.set(node.source.id, {
+    references.set(id, {
       assetRef: {
         key: raw.key,
         ...(typeof raw.version === 'string' ? { version: raw.version } : {})
@@ -95,6 +94,30 @@ export function exportedStyleReference(
 ): StyleReference {
   context.styleReferences ??= buildStyleReferences(context.graph)
   return context.styleReferences.get(id) ?? { guid: styleReferenceGuid(context, id) }
+}
+
+/** Caches built lazily during one document export and reused across every serialized record. */
+export interface SceneNodeExportCache {
+  styleReferences?: ReadonlyMap<string, StyleReference>
+  styleNodeIds?: ReadonlyMap<string, string>
+  resolvedNodes?: WeakMap<SceneNode, SceneNode>
+  textStyles?: TextStyleLookup
+}
+
+/** Run `write` with `context` pre-populated from `cache`, syncing populated cache entries back. */
+export function withExportCache<T>(
+  context: SceneNodeToKiwiContext,
+  cache: SceneNodeExportCache | undefined,
+  write: (context: SceneNodeToKiwiContext) => T
+): T {
+  if (!cache) return write(context)
+  Object.assign(context, cache)
+  const result = write(context)
+  cache.styleReferences = context.styleReferences
+  cache.styleNodeIds = context.styleNodeIds
+  cache.resolvedNodes = context.resolvedNodes
+  cache.textStyles = context.textStyles
+  return result
 }
 
 export interface SceneNodeToKiwiContext {
@@ -180,7 +203,38 @@ export interface SceneNodeToKiwiContext {
 }
 
 /** Figma drops a pasted layer whose GUID part is past a signed 32-bit integer. */
-const MAX_FIGMA_GUID_PART = 0x7fffffff
+export const MAX_FIGMA_GUID_PART = 0x7fffffff
+
+/**
+ * Parses `sessionID:localID` without regex or string splits, returning the packed numbers in a
+ * shared scratch pair when valid, or false otherwise.
+ */
+let parsedSessionID = 0
+let parsedLocalID = 0
+
+function scanGuidParts(value: string): boolean {
+  const len = value.length
+  if (len < 3) return false
+  let colon = -1
+  let sessionID = 0
+  let localID = 0
+  for (let i = 0; i < len; i++) {
+    const code = value.charCodeAt(i)
+    if (code === 58) {
+      if (colon !== -1 || i === 0 || i === len - 1) return false
+      colon = i
+      continue
+    }
+    if (code < 48 || code > 57) return false
+    const digit = code - 48
+    if (colon === -1) sessionID = sessionID * 10 + digit
+    else localID = localID * 10 + digit
+  }
+  if (colon === -1) return false
+  parsedSessionID = sessionID
+  parsedLocalID = localID
+  return true
+}
 
 /**
  * The GUID an ID spells, or null when it spells none Figma can read. A layer's GUID parts stay
@@ -188,12 +242,21 @@ const MAX_FIGMA_GUID_PART = 0x7fffffff
  * component properties, in files and on the clipboard alike (desktop 126). The unset GUID never
  * names anything.
  */
-export function parseGuidOrNull(value: string, { wholeParts = false } = {}) {
-  if (!/^\d+:\d+$/.test(value)) return null
-  const guid = stringToGuid(value)
+export function parseGuidOrNull(value: string, { wholeParts = false } = {}): GUID | null {
+  if (!scanGuidParts(value)) return null
+  const guid = { sessionID: parsedSessionID, localID: parsedLocalID }
   if (isUnsetGuid(guid)) return null
   const max = wholeParts ? UNSET_GUID.sessionID : MAX_FIGMA_GUID_PART
   return guid.sessionID <= max && guid.localID <= max ? guid : null
+}
+
+/**
+ * The local ID of a valid signed-32-bit GUID in session 0 or 1, or -1 otherwise. Avoids object
+ * allocations when scanning large graphs for the first unclaimed local ID.
+ */
+export function lowSessionLocalId(value: string): number {
+  if (!scanGuidParts(value)) return -1
+  return parsedSessionID <= 1 && parsedLocalID <= MAX_FIGMA_GUID_PART ? parsedLocalID : -1
 }
 
 export function resolveInstanceComponentId(

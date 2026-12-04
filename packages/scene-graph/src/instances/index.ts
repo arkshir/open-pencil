@@ -28,6 +28,7 @@ import {
   hasInstanceOverride as hasNodeInstanceOverride,
   overriddenBindingField,
   setInstanceOverride,
+  createInstanceOverrideState,
   type InstanceOverrideState
 } from './overrides'
 import {
@@ -429,7 +430,8 @@ function adoptNestedOverrides(graph: SceneGraph, detached: SceneNode, nested: Sc
     ownLayer.set(source.id, target.id)
     return true
   })
-  const { self, descendants: kept } = cloneInstanceOverrideState(nested.instanceOverrides)
+  const next = cloneInstanceOverrideState(nested.instanceOverrides)
+  const kept = next.descendants
   const outer = cloneInstanceOverrideState(detached.instanceOverrides).descendants
   const descendants = new Map<string, Map<string, unknown>>()
   const claim = (layerId: string, fields: Map<string, unknown>): void => {
@@ -443,10 +445,15 @@ function adoptNestedOverrides(graph: SceneGraph, detached: SceneNode, nested: Sc
   for (const [layerId, fields] of kept) if (!ownLayer.has(layerId)) claim(layerId, fields)
   for (const [layerId, fields] of outer) {
     if (layerId === nested.id) {
-      for (const [field, value] of fields) if (!OWNER_ONLY_FIELDS.has(field)) self.set(field, value)
+      for (const [field, value] of fields) {
+        if (!OWNER_ONLY_FIELDS.has(field))
+          setInstanceOverride(next, nested.id, nested.id, field, value)
+      }
     } else if (graph.isDescendant(layerId, nested.id)) claim(layerId, fields)
   }
-  graph.updateNode(nested.id, { instanceOverrides: { self, descendants } })
+  graph.updateNode(nested.id, {
+    instanceOverrides: createInstanceOverrideState({ self: next.self, descendants })
+  })
 }
 
 export function getMainComponent(graph: SceneGraph, instanceId: string): SceneNode | undefined {

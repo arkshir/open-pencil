@@ -229,4 +229,74 @@ describe('writing an edited document into its archive', () => {
     expect(instances(after)).toHaveLength(2)
     expect(instances(after).some(addressesBody)).toBe(false)
   })
+
+  test('a visual-only edit on a component descendant patches only that layer without loading unopened pages', async () => {
+    const bytes = await fixtureBytes()
+    const graph = await open(bytes)
+    populateFigPage(graph, pageNamed(graph, 'Library').id)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+
+    const [body] = graph.getChildren(layerNamed(graph, 'Card').id)
+    graph.updateNode(body.id, { opacity: 0.75 })
+
+    const before = recordsOf(bytes)
+    const exported = await exportFigFile(graph)
+    const after = recordsOf(exported)
+    // Unopened pages using Card were not hydrated and instances were left untouched in the archive.
+    expect(hasPendingReaderPages(graph)).toBe(true)
+    const changed = [...after].filter(([guid, record]) => !isEqual(before.get(guid), record))
+    expect(changed.map(([, record]) => record.name)).toEqual(['Body'])
+    expect(changed[0]?.[1].opacity).toBeCloseTo(0.75)
+
+    // Reopening inherits the descendant's new opacity into every instance copy.
+    const reopened = await open(exported)
+    populateAllFigPages(reopened)
+    const instances = [...reopened.nodes.values()].filter((node) => node.type === 'INSTANCE')
+    expect(instances).toHaveLength(2)
+    for (const instance of instances) {
+      const [copy] = reopened.getChildren(instance.id)
+      expect(copy.opacity).toBeCloseTo(0.75)
+    }
+  })
+
+  test('a root visual edit on a component rewrites instances on unopened pages so reopening keeps it', async () => {
+    const bytes = await fixtureBytes()
+    const graph = await open(bytes)
+    populateFigPage(graph, pageNamed(graph, 'Library').id)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+
+    const card = layerNamed(graph, 'Card')
+    graph.updateNode(card.id, { opacity: 0.75 })
+
+    const exported = await exportFigFile(graph)
+    const reopened = await open(exported)
+    populateAllFigPages(reopened)
+    const instances = [...reopened.nodes.values()].filter((node) => node.type === 'INSTANCE')
+    expect(instances).toHaveLength(2)
+    for (const instance of instances) {
+      expect(instance.opacity).toBeCloseTo(0.75)
+    }
+  })
+
+  test('a description-only edit on a component root patches only the component without loading unopened pages', async () => {
+    const bytes = await fixtureBytes()
+    const graph = await open(bytes)
+    populateFigPage(graph, pageNamed(graph, 'Library').id)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+
+    const card = layerNamed(graph, 'Card')
+    graph.updateNode(card.id, { symbolDescription: 'Updated card' })
+
+    const before = recordsOf(bytes)
+    const exported = await exportFigFile(graph)
+    const after = recordsOf(exported)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+    const changed = [...after].filter(([guid, record]) => !isEqual(before.get(guid), record))
+    expect(changed.map(([, record]) => record.name)).toEqual(['Card'])
+    expect(changed[0]?.[1].symbolDescription).toBe('Updated card')
+
+    const reopened = await open(exported)
+    populateAllFigPages(reopened)
+    expect(layerNamed(reopened, 'Card').symbolDescription).toBe('Updated card')
+  })
 })

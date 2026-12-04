@@ -1,4 +1,5 @@
-import type { SceneGraph } from '@open-pencil/scene-graph'
+import type { SceneGraph, SceneNode } from '@open-pencil/scene-graph'
+import { isGeneratedFrame } from '@open-pencil/scene-graph/generated'
 
 import { fontManager } from '#core/text/font/manager'
 import { textFontFace } from '#core/text/requirements/collect'
@@ -24,17 +25,34 @@ async function getFontDigest(family: string, style: string): Promise<Uint8Array 
   return digest
 }
 
-/** Every `family|style` the document's text uses, read synchronously. */
-function documentFontKeys(graph: SceneGraph): Set<string> {
-  const fontKeys = new Set<string>()
-  for (const node of graph.getAllNodes()) {
-    if (node.type !== 'TEXT') continue
-    fontKeys.add(`${node.fontFamily}|${textFontFace(node).style}`)
-    for (const run of node.styleRuns) {
-      const family = run.style.fontFamily ?? node.fontFamily
-      fontKeys.add(`${family}|${textFontFace(node, run.style).style}`)
-    }
+function collectNodeFontKeys(node: SceneNode, fontKeys: Set<string>): void {
+  if (node.type !== 'TEXT') return
+  fontKeys.add(`${node.fontFamily}|${textFontFace(node).style}`)
+  for (const run of node.styleRuns) {
+    const family = run.style.fontFamily ?? node.fontFamily
+    fontKeys.add(`${family}|${textFontFace(node, run.style).style}`)
   }
+}
+
+/** Every `family|style` the document's text (or `scopeIds`, when given) uses, read synchronously. */
+function documentFontKeys(graph: SceneGraph, scopeIds?: ReadonlySet<string>): Set<string> {
+  const fontKeys = new Set<string>()
+  if (scopeIds) {
+    const visit = (node: SceneNode) => {
+      collectNodeFontKeys(node, fontKeys)
+      if (!isGeneratedFrame(node)) return
+      for (const childId of node.childIds) {
+        const child = graph.getNode(childId)
+        if (child) visit(child)
+      }
+    }
+    for (const id of scopeIds) {
+      const node = graph.getNode(id)
+      if (node) visit(node)
+    }
+    return fontKeys
+  }
+  for (const node of graph.getAllNodes()) collectNodeFontKeys(node, fontKeys)
   return fontKeys
 }
 
@@ -62,11 +80,14 @@ async function addFontDigests(
  * Each round looks up only fonts it has not seen, and a font with no digest is looked up once, so
  * it ends once edits stop bringing in new fonts.
  */
-export async function settleFontDigestMap(graph: SceneGraph): Promise<Map<string, Uint8Array>> {
+export async function settleFontDigestMap(
+  graph: SceneGraph,
+  scopeIds?: ReadonlySet<string>
+): Promise<Map<string, Uint8Array>> {
   const digests = new Map<string, Uint8Array>()
   const looked = new Set<string>()
   for (;;) {
-    const missing = [...documentFontKeys(graph)].filter((key) => !looked.has(key))
+    const missing = [...documentFontKeys(graph, scopeIds)].filter((key) => !looked.has(key))
     if (missing.length === 0) return digests
     for (const key of missing) looked.add(key)
     await addFontDigests(digests, missing)

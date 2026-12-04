@@ -12,6 +12,7 @@ import {
   recordInstanceOverride,
   swapInstanceComponent
 } from '@open-pencil/scene-graph/instances'
+import { createInstanceOverrideState } from '@open-pencil/scene-graph/instances/overrides'
 import type { Color } from '@open-pencil/scene-graph/primitives'
 
 import { iconName, iconOptions } from './assets'
@@ -140,7 +141,7 @@ function removeGlyphs(graph: SceneGraph, icon: SceneNode): void {
     graph.deleteNode(childId)
   }
   graph.updateNode(icon.id, {
-    instanceOverrides: { self: icon.instanceOverrides.self, descendants: new Map() }
+    instanceOverrides: createInstanceOverrideState({ self: icon.instanceOverrides.self })
   })
 }
 

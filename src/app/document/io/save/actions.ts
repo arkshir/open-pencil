@@ -67,10 +67,25 @@ export function createSaveActions({
     return { stream: await buildFigStream(), version }
   }
 
+  /**
+   * Yield one animation frame so menus and pressed states paint before synchronous save work
+   * starts. Resolves immediately in headless environments or hidden tabs where rAF does not fire.
+   */
+  function nextPaintFrame(): Promise<void> {
+    if (typeof requestAnimationFrame !== 'function') return Promise.resolve()
+    if (typeof document !== 'undefined') {
+      if (document.visibilityState === 'hidden') return Promise.resolve()
+    }
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => resolve())
+    })
+  }
+
   /** Runs a save the person waits for, showing its progress once it takes a while. */
   async function withProgress<T>(save: (progress: SaveProgress) => Promise<T>): Promise<T> {
     const progress = startSaveProgress()
     try {
+      await nextPaintFrame()
       return await save(progress)
     } finally {
       progress.end()
