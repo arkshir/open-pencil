@@ -128,3 +128,17 @@ Follow `packages/docs/development/testing.md` and `tests/AGENTS.md`. Package-loc
 ## Reference
 
 [`figma-use`](https://github.com/dannote/figma-use) is a historical code reference and a live-Figma oracle (`packages/core/AGENTS.md`, Figma API); verify current paths, types, and behavior before adapting anything from it.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are tracked in GitHub Issues on `arkshir/open-pencil` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root, created lazily). See `docs/agents/domain.md`.
