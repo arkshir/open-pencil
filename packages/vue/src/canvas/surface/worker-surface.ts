@@ -7,6 +7,7 @@ import {
   type CanvasWorkerFactory,
   type SharedCanvasWorkerPool,
   type SharedWorkerDocumentLease,
+  type WorkerLiveImageFrame,
   type WorkerPlaceholders,
   type WorkerSceneController,
   type WorkerTileMemory
@@ -19,6 +20,7 @@ import { randomHex } from '@open-pencil/std/random'
 import { supportsWideGamutPresentation } from '#vue/canvas/surface/color-space'
 import { measureAndPinCanvas } from '#vue/canvas/surface/gl-surface'
 import type { PresentingRenderer } from '#vue/canvas/surface/presented'
+import type { WorkerLiveImageSink } from '#vue/canvas/surface/shader/playback'
 import { createShaderRasterizer } from '#vue/canvas/surface/shader/rasterizer'
 import type { UseCanvasOptions } from '#vue/canvas/surface/types'
 import { nextFrame } from '#vue/shared/frame'
@@ -103,6 +105,7 @@ export function createWorkerCanvasSurface({
   let forceMainThread = false
   let awaitingRemount = false
   let recoveryNotified = false
+  let bitmapUnsupported = false
   let lastWidth = 1
   let lastHeight = 1
   let lastDpr = 1
@@ -258,6 +261,9 @@ export function createWorkerCanvasSurface({
         presentation = nextPresentation
         options?.onPresentation?.(nextPresentation)
       },
+      onLiveImageFallback() {
+        bitmapUnsupported = true
+      },
       onError(error) {
         if (isDestroyed() || !active) return
         triggerRecovery(currentCanvas, error, false)
@@ -384,6 +390,22 @@ export function createWorkerCanvasSurface({
     }
   }
 
+  const liveImageSink: WorkerLiveImageSink = {
+    get supportsBitmap() {
+      return !bitmapUnsupported
+    },
+    markBitmapUnsupported() {
+      bitmapUnsupported = true
+    },
+    setLiveImage(hash: string, frame: WorkerLiveImageFrame | null, nodeIds: Iterable<string>) {
+      if (!controller || !isLive()) {
+        if (frame?.kind === 'bitmap') frame.bitmap.close()
+        return false
+      }
+      return controller.setLiveImage(hash, frame, nodeIds)
+    }
+  }
+
   return {
     start,
     renderNow,
@@ -401,6 +423,7 @@ export function createWorkerCanvasSurface({
       awaitingRemount = false
       recoveryNotified = false
     },
-    getPresentation: () => presentation
+    getPresentation: () => presentation,
+    getLiveImageSink: () => (controller && isLive() ? liveImageSink : null)
   }
 }

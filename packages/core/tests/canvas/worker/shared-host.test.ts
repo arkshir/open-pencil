@@ -13,6 +13,7 @@ import { sleep } from '@open-pencil/std/timing'
 import { expectDefined } from '@open-pencil/test-support/assert'
 
 import {
+  captureWorkerRenderState,
   createCanvasWorkerHost,
   createCanvasWorkerRuntime,
   createSharedCanvasWorkerPool,
@@ -408,30 +409,13 @@ describe('shared page-scoped canvas worker pool', () => {
         surfaceId: 'orphan-surface',
         documentRevision: 1,
         frameSequence: 1,
-        state: {
-          currentPageId: page1Id,
-          documentKind: 'design',
-          view: { id: 'edit' },
-          panX: 0,
-          panY: 0,
-          zoom: 1,
-          pageColor: { r: 1, g: 1, b: 1, a: 1 },
-          navigation: { phase: 'idle', generation: 0, lastInputAt: 0 },
-          renderVersion: 1,
-          sceneVersion: 1,
-          canvasVersion: 1,
-          focusedSlideId: null,
-          editingTextId: null,
-          rotationPreview: null,
-          interactive: false,
-          showRulers: false,
-          readOnly: false,
-          layerEdits: 'all',
-          pathEdits: 'all',
+        state: captureWorkerRenderState(createDefaultEditorState(page1Id), {
           viewportWidth: 32,
           viewportHeight: 32,
-          dpr: 1
-        }
+          dpr: 1,
+          showRulers: false,
+          interactive: false
+        })
       })
       await sleep(ORPHAN_SETTLE_MS)
       expect(orphanAcks).toHaveLength(0)
@@ -521,30 +505,13 @@ describe('shared page-scoped canvas worker pool', () => {
         surfaceId: 'late-surface',
         documentRevision: 1,
         frameSequence: 1,
-        state: {
-          currentPageId: editor.state.currentPageId,
-          documentKind: 'design',
-          view: { id: 'edit' },
-          panX: 0,
-          panY: 0,
-          zoom: 1,
-          pageColor: { r: 1, g: 1, b: 1, a: 1 },
-          navigation: { phase: 'idle', generation: 0, lastInputAt: 0 },
-          renderVersion: 1,
-          sceneVersion: 1,
-          canvasVersion: 1,
-          focusedSlideId: null,
-          editingTextId: null,
-          rotationPreview: null,
-          interactive: false,
-          showRulers: false,
-          readOnly: false,
-          layerEdits: 'all',
-          pathEdits: 'all',
+        state: captureWorkerRenderState(createDefaultEditorState(editor.state.currentPageId), {
           viewportWidth: 32,
           viewportHeight: 32,
-          dpr: 1
-        }
+          dpr: 1,
+          showRulers: false,
+          interactive: false
+        })
       })
       await sleep(ORPHAN_SETTLE_MS)
       expect(lateAcks).toHaveLength(0)

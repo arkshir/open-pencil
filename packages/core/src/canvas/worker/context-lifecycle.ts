@@ -1,16 +1,9 @@
 import type { CanvasKit } from '@open-pencil/canvaskit'
-import type { ColorProfile, SceneGraph } from '@open-pencil/scene-graph'
+import type { ColorProfile } from '@open-pencil/scene-graph'
 
-import type { SkiaRenderer } from '#core/canvas/renderer/skia'
-
-import type {
-  WorkerCommand,
-  WorkerEvent,
-  WorkerPlaceholders,
-  WorkerRenderState,
-  WorkerTileMemory
-} from './protocol'
-import type { WorkerAllocatedSurface } from './surface-allocator'
+import type { WorkerSurfaceRecord } from './defaults'
+import type { WorkerFontDocumentLike } from './fonts'
+import type { WorkerCommand, WorkerEvent } from './protocol'
 
 type WebGLCanvas = Parameters<CanvasKit['GetWebGLContext']>[0]
 type WebGLContextAttributes = Parameters<CanvasKit['GetWebGLContext']>[1]
@@ -45,9 +38,7 @@ function tryActivateParking(ck: CanvasKit, parking: WebGLHandle): boolean {
 }
 
 /** Worker-side mirrored document entry with deferred disposal while surfaces remain attached. */
-export interface MirroredDocumentRecord {
-  graph: SceneGraph
-  revision: number
+export interface MirroredDocumentRecord extends WorkerFontDocumentLike {
   disposeWhenUnused: boolean
 }
 
@@ -113,75 +104,15 @@ export function isWebGLContextLost(glContext: WebGL2RenderingContext | null): bo
   return glContext?.isContextLost() === true
 }
 
-/** Pending frame state retained for each active worker surface. */
-export interface WorkerPendingRender {
-  documentRevision: number
-  frameSequence: number
-  state: WorkerRenderState
-}
-
-/** Mutable runtime record owned by one transferred worker surface. */
-export interface WorkerSurfaceRecord {
-  readonly surfaceId: string
-  readonly documentId: string
-  canvas: OffscreenCanvas | null
-  allocated: WorkerAllocatedSurface | null
-  renderer: SkiaRenderer | null
-  latestRender: WorkerPendingRender | null
-  pixelWidth: number
-  pixelHeight: number
-  documentColorSpace: ColorProfile
-  wideGamutDisplay: boolean
-  placeholders: WorkerPlaceholders
-  memory: WorkerTileMemory | null
-  profilerVisible: boolean
-  suspended: boolean
-  released: boolean
-  contextLost: boolean
-  dirty: boolean
-  rafHandle: number | null
-  pendingMountRequestId: number | null
-  stopContextListeners: (() => void) | null
-  generation: number
-  disposed: boolean
-}
-
-/** Builds a fresh {@link WorkerSurfaceRecord} from an `attach-surface` command. */
-export function createWorkerSurfaceRecord(
-  command: Extract<WorkerCommand, { type: 'attach-surface' }>,
+/** Attaches context-loss and restoration handlers to `record.canvas` respecting release/disposal state. */
+export function bindSurfaceContextLifecycle(
+  record: WorkerSurfaceRecord,
   lifecycle: {
     isRuntimeDisposed: () => boolean
     unmount: (record: WorkerSurfaceRecord) => void
     remount: (record: WorkerSurfaceRecord) => void
   }
-): WorkerSurfaceRecord {
-  const record: WorkerSurfaceRecord = {
-    surfaceId: command.surfaceId,
-    documentId: command.documentId,
-    canvas: command.canvas ?? null,
-    allocated: null,
-    renderer: null,
-    latestRender: null,
-    pixelWidth: command.width,
-    pixelHeight: command.height,
-    documentColorSpace: command.documentColorSpace,
-    wideGamutDisplay: command.wideGamutDisplay,
-    placeholders: command.placeholders ?? {
-      stickyPlaceholder: null,
-      connectorLabelPlaceholder: null
-    },
-    memory: command.memory ?? null,
-    profilerVisible: false,
-    suspended: false,
-    released: false,
-    contextLost: false,
-    dirty: false,
-    rafHandle: null,
-    pendingMountRequestId: null,
-    stopContextListeners: null,
-    generation: 0,
-    disposed: false
-  }
+): void {
   record.stopContextListeners = attachCanvasContextListeners(record.canvas, {
     onContextLost() {
       if (lifecycle.isRuntimeDisposed() || record.disposed || record.released || record.contextLost)
@@ -201,7 +132,6 @@ export function createWorkerSurfaceRecord(
       lifecycle.remount(record)
     }
   })
-  return record
 }
 
 /** Posts `surface-error` for explicit mount requests, or `surface-presentation: null` + `worker-error` for context restore failures. */
@@ -218,6 +148,38 @@ export function postMountError(
   }
   post({ type: 'surface-presentation', surfaceId: record.surfaceId, presentation: null })
   post({ type: 'worker-error', surfaceId: record.surfaceId, error })
+}
+
+/** Posts `surface-ready` for explicit mount requests, or `surface-presentation` after context restore. */
+export function postMountReady(
+  post: (event: WorkerEvent) => void,
+  record: WorkerSurfaceRecord,
+  requestId: number | null,
+  presentation: ColorProfile
+): void {
+  record.contextLost = false
+  record.pendingMountRequestId = null
+  const { surfaceId } = record
+  post(
+    requestId !== null
+      ? { type: 'surface-ready', requestId, surfaceId, presentation }
+      : { type: 'surface-presentation', surfaceId, presentation }
+  )
+}
+
+/** Updates a retained surface record from a `restore-surface` command before remounting. */
+export function prepareSurfaceRestore(
+  record: WorkerSurfaceRecord,
+  command: Extract<WorkerCommand, { type: 'restore-surface' }>
+): void {
+  record.released = false
+  record.contextLost = false
+  record.pixelWidth = command.width
+  record.pixelHeight = command.height
+  record.documentColorSpace = command.documentColorSpace
+  record.wideGamutDisplay = command.wideGamutDisplay
+  if (command.placeholders) record.placeholders = command.placeholders
+  if (command.memory) record.memory = command.memory
 }
 
 /** Permanently disposes a surface record, detaching its context-loss listeners and GPU resources. */

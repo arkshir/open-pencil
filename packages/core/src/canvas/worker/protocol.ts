@@ -3,21 +3,30 @@ import * as v from 'valibot'
 import {
   workerCommandSchema,
   workerEventSchema,
+  type motionPlayheadSchema,
   type workerCanvasViewSchema,
   type workerGraphSnapshotSchema,
+  type workerLiveImageFrameSchema,
   type workerPlaceholdersSchema,
   type workerRenderStateSchema,
   type workerRuntimeAssetsSchema,
   type workerTileMemorySchema
 } from './schema'
 
+export type WorkerMotionPlayhead = v.InferOutput<typeof motionPlayheadSchema>
 export type WorkerRuntimeAssets = v.InferOutput<typeof workerRuntimeAssetsSchema>
 export type WorkerCanvasView = v.InferOutput<typeof workerCanvasViewSchema>
 export type WorkerTileMemory = v.InferOutput<typeof workerTileMemorySchema>
 export type WorkerPlaceholders = v.InferOutput<typeof workerPlaceholdersSchema>
 export type WorkerGraphSnapshot = v.InferOutput<typeof workerGraphSnapshotSchema>
 export type WorkerRenderState = v.InferOutput<typeof workerRenderStateSchema>
+export type WorkerLiveImageFrame = v.InferOutput<typeof workerLiveImageFrameSchema>
 export type WorkerCommand = v.InferOutput<typeof workerCommandSchema>
+export type WorkerSetLiveImageCommand = Extract<WorkerCommand, { type: 'set-live-image' }>
+export type WorkerTransientPreviewCommand = Extract<
+  WorkerCommand,
+  { type: 'set-transient-preview' | 'delete-transient-preview' | 'clear-transient-previews' }
+>
 export type WorkerEvent = v.InferOutput<typeof workerEventSchema>
 export type WorkerFrameAck = Extract<WorkerEvent, { type: 'frame-ack' }>
 

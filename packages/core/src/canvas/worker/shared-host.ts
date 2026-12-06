@@ -4,6 +4,7 @@ import { toError } from '@open-pencil/std/errors'
 import { randomHex } from '@open-pencil/std/random'
 
 import type { Editor } from '#core/editor'
+import { fontManager } from '#core/text/font/manager'
 
 import { createCanvasWorkerHost, type CanvasWorkerHost, type CanvasWorkerHostOptions } from './host'
 import type { WorkerDocumentSync } from './session'
@@ -40,7 +41,7 @@ interface SharedDocumentEntry {
   readonly host: CanvasWorkerHost
   readonly sync: WorkerDocumentSync
   readonly subscribers: Set<(revision: number) => void>
-  readonly stopGraphReplaced: () => void
+  readonly stopListeners: () => void
   refCount: number
   revision: number
   disposed: boolean
@@ -84,7 +85,7 @@ export function createSharedCanvasWorkerPool(
   function clearDocuments(): void {
     for (const entry of documents.values()) {
       entry.disposed = true
-      entry.stopGraphReplaced()
+      entry.stopListeners()
       entry.subscribers.clear()
     }
     documents.clear()
@@ -182,17 +183,38 @@ export function createSharedCanvasWorkerPool(
       }
     }
 
+    const fonts = options.fonts ?? fontManager
+    const forwardBlocked = (
+      graph: SceneGraph,
+      block: readonly string[],
+      unblock: readonly string[]
+    ) => {
+      if (entry.disposed || host !== activeHost || graph !== editor.graph || entry.revision === 0) {
+        return
+      }
+      entry.revision++
+      activeHost.updateBlockedNodes(documentId, entry.revision, block, unblock)
+      for (const listener of Array.from(subscribers)) listener(entry.revision)
+    }
     const stopGraphReplaced = editor.onEditorEvent('graph:replaced', () => {
       if (entry.disposed || host !== activeHost || entry.revision === 0) return
       syncNow()
     })
+    const stopNodesBlocked = fonts.onNodesBlocked((graph, ids) => forwardBlocked(graph, ids, []))
+    const stopNodesUnblocked = fonts.onNodesUnblocked((graph, ids) =>
+      forwardBlocked(graph, [], ids)
+    )
 
     const entry: SharedDocumentEntry = {
       documentId,
       host: activeHost,
       sync,
       subscribers,
-      stopGraphReplaced,
+      stopListeners() {
+        stopGraphReplaced()
+        stopNodesBlocked()
+        stopNodesUnblocked()
+      },
       refCount: 0,
       revision: 0,
       disposed: false
@@ -222,7 +244,7 @@ export function createSharedCanvasWorkerPool(
         bound.refCount--
         if (bound.refCount > 0) return
         bound.disposed = true
-        bound.stopGraphReplaced()
+        bound.stopListeners()
         bound.subscribers.clear()
         documents.delete(editor)
         if (host === bound.host && bound.revision > 0) {

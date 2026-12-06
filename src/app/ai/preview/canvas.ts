@@ -155,22 +155,31 @@ export function createCanvasJSXPreview(
     if (countNodes(tree) > MAX_RENDERED_PREVIEW_NODES) return null
     const staged = await stageJSXPreview(target.graph, tree, input, target.pageId, signal)
     if (!staged) return null
-    // Native Skia objects cannot cross CanvasKit instances, even within the same editor.
+    // Native Skia objects cannot cross CanvasKit instances; remote renderers serialize bytes from
+    // a main-thread recording captured on `store.renderer.ck` (or an attached local CanvasKit).
+    const canvasKits = new Set<CanvasKit>()
+    let hasRemote = false
+    for (const renderer of store.canvasRenderers) {
+      if (isLocalCanvasRenderer(renderer)) canvasKits.add(renderer.ck)
+      else hasRemote = true
+    }
+    const remoteCk = hasRemote
+      ? (store.renderer?.ck ?? canvasKits.values().next().value)
+      : undefined
+    if (remoteCk) canvasKits.add(remoteCk)
     const pictures = new Map<CanvasKit, SkPicture>()
     function deletePictures() {
       for (const picture of pictures.values()) picture.delete()
       pictures.clear()
     }
     try {
-      for (const renderer of store.canvasRenderers) {
-        if (!isLocalCanvasRenderer(renderer)) continue
-        if (pictures.has(renderer.ck)) continue
-        const picture = await recordJSXPreview(renderer.ck, staged, signal)
+      for (const ck of canvasKits) {
+        const picture = await recordJSXPreview(ck, staged, signal)
         if (!picture) {
           deletePictures()
           return null
         }
-        pictures.set(renderer.ck, picture)
+        pictures.set(ck, picture)
       }
     } catch (error) {
       deletePictures()
@@ -184,9 +193,14 @@ export function createCanvasJSXPreview(
     return {
       show() {
         if (disposed || !isCurrent(target)) return
+        const remotePicture =
+          (remoteCk ? pictures.get(remoteCk) : undefined) ??
+          (store.renderer ? pictures.get(store.renderer.ck) : undefined) ??
+          pictures.values().next().value
         for (const canvasRenderer of store.canvasRenderers) {
-          if (!isLocalCanvasRenderer(canvasRenderer)) continue
-          const picture = pictures.get(canvasRenderer.ck)
+          const picture = isLocalCanvasRenderer(canvasRenderer)
+            ? pictures.get(canvasRenderer.ck)
+            : remotePicture
           if (!picture) continue
           canvasRenderer.transientPreviews.set(id, {
             ...target,
