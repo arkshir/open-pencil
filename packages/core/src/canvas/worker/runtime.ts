@@ -1,5 +1,4 @@
 import type { CanvasKit } from '@open-pencil/canvaskit'
-import type { ColorProfile, SceneGraph } from '@open-pencil/scene-graph'
 import { errorMessage } from '@open-pencil/std/errors'
 
 import { SkiaRenderer } from '#core/canvas/renderer/skia'
@@ -7,19 +6,25 @@ import { getCanvasKit, setCanvasKitLocator } from '#core/canvaskit'
 import { fontManager } from '#core/text/font/manager'
 
 import {
+  createWorkerSurfaceRecord,
+  disposeWorkerSurfaceRecord,
+  isWebGLContextLost,
+  postMountError,
+  releaseMirroredDocument,
+  type MirroredDocumentRecord,
+  type WorkerSurfaceRecord
+} from './context-lifecycle'
+import {
   parseWorkerCommand,
   type CanvasWorkerEndpoint,
   type WorkerCommand,
   type WorkerEvent,
   type WorkerPlaceholders,
-  type WorkerRenderState,
-  type WorkerRuntimeAssets,
-  type WorkerTileMemory
+  type WorkerRuntimeAssets
 } from './protocol'
 import { hydrateWorkerRenderState, restoreWorkerGraphSnapshot } from './snapshot'
 import {
   createWebGL2WorkerSurfaceAllocator,
-  type WorkerAllocatedSurface,
   type WorkerSurfaceAllocator
 } from './surface-allocator'
 
@@ -38,35 +43,6 @@ export interface CanvasWorkerRuntimeOptions {
 /** Running worker runtime handle returned by {@link createCanvasWorkerRuntime}. */
 export interface CanvasWorkerRuntime {
   dispose(): void
-}
-
-interface MirroredDocument {
-  graph: SceneGraph
-  revision: number
-}
-
-interface PendingRender {
-  documentRevision: number
-  frameSequence: number
-  state: WorkerRenderState
-}
-
-interface WorkerSurfaceRecord {
-  readonly surfaceId: string
-  readonly documentId: string
-  canvas: OffscreenCanvas | null
-  allocated: WorkerAllocatedSurface | null
-  renderer: SkiaRenderer | null
-  latestRender: PendingRender | null
-  documentColorSpace: ColorProfile
-  wideGamutDisplay: boolean
-  placeholders: WorkerPlaceholders
-  memory: WorkerTileMemory | null
-  suspended: boolean
-  dirty: boolean
-  rafHandle: number | null
-  generation: number
-  disposed: boolean
 }
 
 function defaultLoadCanvasKit(assets: WorkerRuntimeAssets): Promise<CanvasKit> {
@@ -131,7 +107,7 @@ export function createCanvasWorkerRuntime(
   let bootstrapPromise: Promise<CanvasKit> | null = null
   let disposed = false
 
-  const documents = new Map<string, MirroredDocument>()
+  const documents = new Map<string, MirroredDocumentRecord>()
   const surfaces = new Map<string, WorkerSurfaceRecord>()
 
   function post(event: WorkerEvent): void {
@@ -150,6 +126,7 @@ export function createCanvasWorkerRuntime(
       disposed ||
       record.disposed ||
       record.suspended ||
+      record.contextLost ||
       !record.renderer ||
       !record.latestRender ||
       record.rafHandle !== null
@@ -165,7 +142,16 @@ export function createCanvasWorkerRuntime(
   function drawSurface(record: WorkerSurfaceRecord): void {
     const renderer = record.renderer
     const pending = record.latestRender
-    if (disposed || record.disposed || record.suspended || !renderer || !pending) return
+    if (
+      disposed ||
+      record.disposed ||
+      record.suspended ||
+      record.contextLost ||
+      !renderer ||
+      !pending
+    ) {
+      return
+    }
 
     const doc = documents.get(record.documentId)
     if (!doc || doc.revision < pending.documentRevision) {
@@ -211,6 +197,7 @@ export function createCanvasWorkerRuntime(
         requestSurfaceFrame(record)
       }
     } catch (error) {
+      if (isWebGLContextLost(record.allocated?.glContext ?? null)) return
       post({
         type: 'worker-error',
         surfaceId: record.surfaceId,
@@ -232,22 +219,22 @@ export function createCanvasWorkerRuntime(
 
   async function mountSurface(
     record: WorkerSurfaceRecord,
-    requestId: number,
+    requestId: number | null,
     width: number,
     height: number
   ): Promise<void> {
     unmountSurface(record)
     const generation = record.generation
+    record.pendingMountRequestId = requestId
     if (!ck) {
-      post({
-        type: 'surface-error',
+      postMountError(
+        post,
+        record,
         requestId,
-        surfaceId: record.surfaceId,
-        error: 'CanvasKit is not bootstrapped inside the render worker'
-      })
+        'CanvasKit is not bootstrapped inside the render worker'
+      )
       return
     }
-
     const allocated = surfaceAllocator.create(ck, {
       canvas: record.canvas,
       width,
@@ -256,21 +243,15 @@ export function createCanvasWorkerRuntime(
       wideGamutDisplay: record.wideGamutDisplay
     })
     if (!allocated) {
-      post({
-        type: 'surface-error',
-        requestId,
-        surfaceId: record.surfaceId,
-        error: 'WebGL2 surface is unavailable in the render worker'
-      })
+      postMountError(post, record, requestId, 'WebGL2 surface is unavailable in the render worker')
       return
     }
-
     const renderer = new SkiaRenderer(ck, allocated.surface, allocated.glContext)
     renderer.presentationColorSpace = allocated.presentation
     renderer.tracksSceneSettlement = true
     applyPlaceholders(renderer, record.placeholders)
     if (record.memory) renderer.tiledScene.setMemory(record.memory)
-
+    if (record.profilerVisible) renderer.profiler.setVisible(true)
     record.allocated = allocated
     record.renderer = renderer
 
@@ -282,23 +263,21 @@ export function createCanvasWorkerRuntime(
     } catch (error) {
       if (record.generation === generation) unmountSurface(record)
       if (!disposed && !record.disposed && record.generation === generation + 1) {
-        post({
-          type: 'surface-error',
-          requestId,
-          surfaceId: record.surfaceId,
-          error: errorMessage(error)
-        })
+        postMountError(post, record, requestId, errorMessage(error))
       }
       return
     }
 
     if (disposed || record.disposed || record.generation !== generation) return
-    post({
-      type: 'surface-ready',
-      requestId,
-      surfaceId: record.surfaceId,
-      presentation: allocated.presentation
-    })
+    record.contextLost = false
+    record.pendingMountRequestId = null
+    const { surfaceId } = record
+    const { presentation } = allocated
+    post(
+      requestId !== null
+        ? { type: 'surface-ready', requestId, surfaceId, presentation }
+        : { type: 'surface-presentation', surfaceId, presentation }
+    )
     if (record.latestRender) {
       record.dirty = true
       requestSurfaceFrame(record)
@@ -334,7 +313,11 @@ export function createCanvasWorkerRuntime(
 
   function handleSetDocument(command: Extract<WorkerCommand, { type: 'set-document' }>): void {
     const graph = restoreWorkerGraphSnapshot(command.snapshot)
-    documents.set(command.documentId, { graph, revision: command.documentRevision })
+    documents.set(command.documentId, {
+      graph,
+      revision: command.documentRevision,
+      disposeWhenUnused: false
+    })
     for (const record of surfaces.values()) {
       if (record.documentId !== command.documentId || !record.renderer) continue
       record.renderer.tiledScene.invalidateStructure()
@@ -348,30 +331,18 @@ export function createCanvasWorkerRuntime(
 
   function handleAttachSurface(command: Extract<WorkerCommand, { type: 'attach-surface' }>): void {
     const existing = surfaces.get(command.surfaceId)
-    if (existing) {
-      existing.disposed = true
-      unmountSurface(existing)
-    }
-    const record: WorkerSurfaceRecord = {
-      surfaceId: command.surfaceId,
-      documentId: command.documentId,
-      canvas: command.canvas ?? null,
-      allocated: null,
-      renderer: null,
-      latestRender: null,
-      documentColorSpace: command.documentColorSpace,
-      wideGamutDisplay: command.wideGamutDisplay,
-      placeholders: command.placeholders ?? {
-        stickyPlaceholder: null,
-        connectorLabelPlaceholder: null
-      },
-      memory: command.memory ?? null,
-      suspended: false,
-      dirty: false,
-      rafHandle: null,
-      generation: 0,
-      disposed: false
-    }
+    if (existing) disposeWorkerSurfaceRecord(existing, unmountSurface)
+    const record = createWorkerSurfaceRecord(command, {
+      isRuntimeDisposed: () => disposed,
+      unmount: unmountSurface,
+      remount: (target) =>
+        void mountSurface(
+          target,
+          target.pendingMountRequestId,
+          target.pixelWidth,
+          target.pixelHeight
+        )
+    })
     surfaces.set(command.surfaceId, record)
     void mountSurface(record, command.requestId, command.width, command.height)
   }
@@ -389,6 +360,10 @@ export function createCanvasWorkerRuntime(
       })
       return
     }
+    record.released = false
+    record.contextLost = false
+    record.pixelWidth = command.width
+    record.pixelHeight = command.height
     record.documentColorSpace = command.documentColorSpace
     record.wideGamutDisplay = command.wideGamutDisplay
     if (command.placeholders) record.placeholders = command.placeholders
@@ -398,10 +373,13 @@ export function createCanvasWorkerRuntime(
 
   function handleResizeSurface(command: Extract<WorkerCommand, { type: 'resize-surface' }>): void {
     const record = surfaces.get(command.surfaceId)
-    if (!ck || !record || record.disposed || !record.renderer || !record.allocated) return
+    if (!ck || !record || record.disposed) return
 
+    record.pixelWidth = command.width
+    record.pixelHeight = command.height
     if (command.documentColorSpace) record.documentColorSpace = command.documentColorSpace
     if (command.wideGamutDisplay !== undefined) record.wideGamutDisplay = command.wideGamutDisplay
+    if (record.contextLost || !record.renderer || !record.allocated) return
 
     const request = {
       canvas: record.canvas,
@@ -411,9 +389,11 @@ export function createCanvasWorkerRuntime(
       wideGamutDisplay: record.wideGamutDisplay
     }
     const previous = record.allocated
+    if (isWebGLContextLost(previous.glContext)) return
     const next =
       surfaceAllocator.resize?.(ck, previous, request) ?? surfaceAllocator.create(ck, request)
     if (!next) {
+      if (isWebGLContextLost(previous.glContext)) return
       post({ type: 'surface-presentation', surfaceId: record.surfaceId, presentation: null })
       post({
         type: 'worker-error',
@@ -446,10 +426,11 @@ export function createCanvasWorkerRuntime(
   function handleDetachSurface(surfaceId: string): void {
     const record = surfaces.get(surfaceId)
     if (!record) return
-    record.disposed = true
-    unmountSurface(record)
-    record.canvas = null
+    disposeWorkerSurfaceRecord(record, unmountSurface)
     surfaces.delete(surfaceId)
+    if (documents.get(record.documentId)?.disposeWhenUnused) {
+      releaseMirroredDocument(documents, surfaces.values(), record.documentId)
+    }
   }
 
   function handleRender(command: Extract<WorkerCommand, { type: 'render' }>): void {
@@ -506,7 +487,7 @@ export function createCanvasWorkerRuntime(
         handleSetDocument(command)
         return
       case 'dispose-document':
-        documents.delete(command.documentId)
+        releaseMirroredDocument(documents, surfaces.values(), command.documentId)
         return
       case 'attach-surface':
         handleAttachSurface(command)
@@ -516,7 +497,11 @@ export function createCanvasWorkerRuntime(
         return
       case 'release-surface': {
         const record = activeSurface(command.surfaceId)
-        if (record) unmountSurface(record)
+        if (record) {
+          record.released = true
+          record.contextLost = false
+          unmountSurface(record)
+        }
         return
       }
       case 'restore-surface':
@@ -537,9 +522,14 @@ export function createCanvasWorkerRuntime(
       case 'set-placeholders':
         handleSetPlaceholders(command)
         return
-      case 'set-profiler-visible':
-        surfaces.get(command.surfaceId)?.renderer?.profiler.setVisible(command.visible)
+      case 'set-profiler-visible': {
+        const record = surfaces.get(command.surfaceId)
+        if (record) {
+          record.profilerVisible = command.visible
+          record.renderer?.profiler.setVisible(command.visible)
+        }
         return
+      }
       case 'dispose':
         dispose()
         options.onDispose?.()
@@ -550,12 +540,9 @@ export function createCanvasWorkerRuntime(
     if (disposed) return
     disposed = true
     endpoint.onmessage = null
-    for (const record of surfaces.values()) {
-      record.disposed = true
-      unmountSurface(record)
-      record.canvas = null
-    }
+    for (const record of surfaces.values()) disposeWorkerSurfaceRecord(record, unmountSurface)
     surfaces.clear()
+    for (const doc of documents.values()) doc.graph.images.clear()
     documents.clear()
   }
 

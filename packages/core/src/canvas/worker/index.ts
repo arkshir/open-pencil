@@ -49,7 +49,16 @@ export {
   type WorkerRemoteTiledScene
 } from './remote-renderer'
 export {
+  attachCanvasContextListeners,
+  createWebGLContextParking,
+  type ContextLossHandlers,
+  type ContextLossTarget,
+  type WebGLContextParking,
+  type WebGLContextParkingOptions
+} from './context-lifecycle'
+export {
   createWebGL2WorkerSurfaceAllocator,
+  type WebGL2WorkerSurfaceAllocatorOptions,
   type WorkerAllocatedSurface,
   type WorkerSurfaceAllocator,
   type WorkerSurfaceRequest
@@ -70,7 +79,16 @@ export {
   type WorkerSurfaceEventHandlers
 } from './host'
 export {
+  createSharedCanvasWorkerPool,
+  getSharedCanvasWorkerPool,
+  resetSharedCanvasWorkerPool,
+  type SharedCanvasWorkerPool,
+  type SharedCanvasWorkerPoolOptions,
+  type SharedWorkerDocumentLease
+} from './shared-host'
+export {
   createWorkerSceneController,
+  type WorkerDocumentSync,
   type WorkerSceneController,
   type WorkerSceneControllerOptions
 } from './session'

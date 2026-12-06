@@ -1,6 +1,8 @@
 import type { CanvasKit, Surface } from '@open-pencil/canvaskit'
 import type { ColorProfile } from '@open-pencil/scene-graph'
 
+import { createWebGLContextParking, type WebGLContextParking } from './context-lifecycle'
+
 type GrContext = NonNullable<ReturnType<CanvasKit['MakeGrContext']>>
 type WebGLHandle = ReturnType<CanvasKit['GetWebGLContext']>
 
@@ -40,11 +42,18 @@ export interface WorkerSurfaceAllocator {
   ): WorkerAllocatedSurface | null
 }
 
+/** Options for {@link createWebGL2WorkerSurfaceAllocator}. */
+export interface WebGL2WorkerSurfaceAllocatorOptions {
+  /** Override 1×1 parking `OffscreenCanvas` creation for deterministic lifecycle tests. */
+  createParkingCanvas?: () => OffscreenCanvas | null
+}
+
 interface SharedWebGLContext {
   readonly ck: CanvasKit
   readonly grContext: GrContext
   readonly handle: WebGLHandle
   readonly glContext: WebGL2RenderingContext
+  readonly parking: WebGLContextParking
   released: boolean
 }
 
@@ -52,19 +61,30 @@ function clampPixelExtent(value: number): number {
   return Math.max(1, Math.round(value))
 }
 
+function defaultCreateParkingCanvas(): OffscreenCanvas | null {
+  return typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1)
+}
+
 function releaseSharedWebGLContext(shared: SharedWebGLContext): void {
   if (shared.released) return
   shared.released = true
   shared.grContext.delete()
-  shared.ck.deleteContext(shared.handle)
+  shared.parking.release(shared.ck, shared.handle, shared.glContext)
 }
 
 /**
  * Default browser worker surface allocator backed by a WebGL2 context on `OffscreenCanvas`.
- * Reuses the existing `GrDirectContext` across resizes so cached GPU tiles survive layout shifts.
+ * Reuses the existing `GrDirectContext` across resizes so cached GPU tiles survive layout shifts,
+ * and parks CanvasKit's current context on a 1×1 `OffscreenCanvas` upon context release.
  */
-export function createWebGL2WorkerSurfaceAllocator(): WorkerSurfaceAllocator {
+export function createWebGL2WorkerSurfaceAllocator(
+  options: WebGL2WorkerSurfaceAllocatorOptions = {}
+): WorkerSurfaceAllocator {
   const contexts = new WeakMap<WorkerAllocatedSurface, SharedWebGLContext>()
+  const parking = createWebGLContextParking({
+    createParkingCanvas: options.createParkingCanvas ?? defaultCreateParkingCanvas,
+    contextAttributes: { majorVersion: 2 }
+  })
 
   function wrap(
     surface: Surface,
@@ -98,24 +118,24 @@ export function createWebGL2WorkerSurfaceAllocator(): WorkerSurfaceAllocator {
 
       const glContext = canvas.getContext('webgl2')
       if (!glContext) {
-        ck.deleteContext(handle)
+        parking.release(ck, handle, null)
         return null
       }
 
       const grContext = ck.MakeGrContext(handle)
       if (!grContext) {
-        ck.deleteContext(handle)
+        parking.release(ck, handle, glContext)
         return null
       }
 
       const surface = ck.MakeOnScreenGLSurface(grContext, width, height, ck.ColorSpace.SRGB)
       if (!surface) {
         grContext.delete()
-        ck.deleteContext(handle)
+        parking.release(ck, handle, glContext)
         return null
       }
 
-      return wrap(surface, { ck, grContext, handle, glContext, released: false }, false)
+      return wrap(surface, { ck, grContext, handle, glContext, parking, released: false }, false)
     },
 
     resize(ck, current, request) {

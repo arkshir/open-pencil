@@ -147,8 +147,9 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
   }
 
   function failEndpoint(error: Error): void {
+    closeEndpoint()
     rejectAllPending(error)
-    for (const listener of errorListeners) listener(error)
+    for (const listener of Array.from(errorListeners)) listener(error)
   }
 
   function closeEndpoint(): void {

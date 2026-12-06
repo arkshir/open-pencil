@@ -13,11 +13,21 @@ import type { WorkerFrameAck, WorkerPlaceholders, WorkerTileMemory } from './pro
 import { createRemoteSceneRenderer, type RemoteSceneRendererHandle } from './remote-renderer'
 import { captureWorkerRenderState } from './snapshot'
 
+/** Shared document mirror coordinator used when split panes view the same `Editor`. */
+export interface WorkerDocumentSync {
+  readonly revision: number
+  isOutOfSync(): boolean
+  ensureSynced(): number
+  subscribe(onRevisionSent: (revision: number) => void): () => void
+}
+
 /** Options for {@link createWorkerSceneController}. */
 export interface WorkerSceneControllerOptions {
   host: CanvasWorkerHost
   editor: Editor
   documentId: string
+  /** Optional shared mirror coordinator; when provided, `ownsDocument` defaults to `false`. */
+  documentSync?: WorkerDocumentSync
   surfaceId: string
   getRenderState?: () => EditorState
   shouldShowRulers: () => boolean
@@ -59,7 +69,8 @@ export function createWorkerSceneController(
   options: WorkerSceneControllerOptions
 ): WorkerSceneController {
   const { host, editor, documentId, surfaceId, shouldShowRulers } = options
-  const ownsDocument = options.ownsDocument ?? true
+  const documentSync = options.documentSync
+  const ownsDocument = options.ownsDocument ?? !documentSync
 
   let documentRevision = 0
   let frameSequence = 0
@@ -82,6 +93,11 @@ export function createWorkerSceneController(
 
   function syncSnapshotNow(): void {
     if (disposed) return
+    if (documentSync) {
+      documentRevision = documentSync.ensureSynced()
+      remoteRenderer.markRevisionSent(documentRevision)
+      return
+    }
     documentRevision++
     lastSyncedGraph = editor.graph
     lastSyncedSceneVersion = editor.state.sceneVersion
@@ -91,6 +107,7 @@ export function createWorkerSceneController(
   }
 
   function isGraphOutOfSync(): boolean {
+    if (documentSync) return documentSync.isOutOfSync()
     return (
       editor.graph !== lastSyncedGraph ||
       editor.state.sceneVersion !== lastSyncedSceneVersion ||
@@ -98,10 +115,16 @@ export function createWorkerSceneController(
     )
   }
 
-  const stopGraphReplaced = editor.onEditorEvent('graph:replaced', () => {
-    if (disposed || (!hasSurface && documentRevision === 0)) return
-    syncSnapshotNow()
-  })
+  const stopGraphReplaced = documentSync
+    ? documentSync.subscribe((revision) => {
+        if (disposed) return
+        documentRevision = revision
+        remoteRenderer.markRevisionSent(revision)
+      })
+    : editor.onEditorEvent('graph:replaced', () => {
+        if (disposed || (!hasSurface && documentRevision === 0)) return
+        syncSnapshotNow()
+      })
 
   const stopRenderRequested = editor.onEditorEvent('render:requested', () => {
     if (disposed || !attached || released) return

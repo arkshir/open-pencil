@@ -1,5 +1,6 @@
 import type { CanvasKit, Surface } from '@open-pencil/canvaskit'
 import type { Editor } from '@open-pencil/core'
+import { createWebGLContextParking } from '@open-pencil/core/canvas/worker'
 import { IS_BROWSER } from '@open-pencil/core/constants'
 import type { ColorProfile } from '@open-pencil/scene-graph'
 import type { Vector } from '@open-pencil/scene-graph/primitives'
@@ -14,38 +15,10 @@ type GLHandle = ReturnType<CanvasKit['GetWebGLContext']>
 export type CanvasGLContext = GLContext
 export type CanvasGLHandle = GLHandle
 
-const parkingHandles = new WeakMap<CanvasKit, GLHandle>()
-
-/** A 1×1 offscreen WebGL context that stays registered, so another context can become current. */
-function parkingHandle(ck: CanvasKit): GLHandle | null {
-  const existing = parkingHandles.get(ck)
-  if (existing !== undefined) return existing
-  if (typeof document === 'undefined') return null
-  const canvas = document.createElement('canvas')
-  canvas.width = 1
-  canvas.height = 1
-  const handle = ck.GetWebGLContext(canvas)
-  if (!handle) return null
-  parkingHandles.set(ck, handle)
-  return handle
-}
-
-/** Makes the parking context current, so CanvasKit lets go of the one it held. */
-function park(ck: CanvasKit): void {
-  const parking = parkingHandle(ck)
-  if (!parking) return
-  try {
-    ck.MakeGrContext(parking)?.delete()
-  } catch {
-    // A browser drops a page's oldest WebGL contexts once it holds too many, as WebKit does after
-    // a few tabs, and reports it only later; the parking context is the oldest, so it is the one
-    // gone, and CanvasKit fails on it. A new parking context takes its place.
-    ck.deleteContext(parking)
-    parkingHandles.delete(ck)
-    const replacement = parkingHandle(ck)
-    if (replacement) ck.MakeGrContext(replacement)?.delete()
-  }
-}
+const mainThreadParking = createWebGLContextParking({
+  createParkingCanvas: () =>
+    typeof document === 'undefined' ? null : document.createElement('canvas')
+})
 
 /**
  * Unregisters a canvas's WebGL context from CanvasKit. `deleteContext` leaves CanvasKit holding
@@ -58,9 +31,7 @@ export function releaseWebGLContext(
   canvas: HTMLCanvasElement | null
 ): void {
   const context = canvas ? (canvas.getContext('webgl2') ?? canvas.getContext('webgl')) : null
-  const wasCurrent = context !== null && Reflect.get(ck, 'ctx') === context
-  ck.deleteContext(handle)
-  if (wasCurrent) park(ck)
+  mainThreadParking.release(ck, handle, context)
 }
 
 /** A canvas's inline size and margins. */

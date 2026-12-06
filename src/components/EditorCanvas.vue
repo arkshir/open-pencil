@@ -107,8 +107,13 @@ const overlayView = computed(() => drawnView.value ?? paneView.value)
 
 // The tab's scene is presented only here once the canvas can draw, so waiting for it times out
 // only while it is shown and drawing, not while the renderer and its fonts download.
+const sceneCanvasKey = ref(0)
 let detachCanvas: (() => void) | null = null
-onUnmounted(() => detachCanvas?.())
+function releaseCanvasAttachment() {
+  detachCanvas?.()
+  detachCanvas = null
+}
+onUnmounted(releaseCanvasAttachment)
 function canvasReady() {
   store.markCanvasReady()
   detachCanvas ??= store.preparationController.attachCanvas()
@@ -124,10 +129,16 @@ useCanvas(sceneCanvasRef, store, {
     drawnView.value = view
   },
   onReady: canvasReady,
-  onFailed: (error) =>
+  onWorkerRecovery: () => {
+    releaseCanvasAttachment()
+    sceneCanvasKey.value += 1
+  },
+  onFailed: (error) => {
+    releaseCanvasAttachment()
     store.preparationController.failCanvas(
       new Error('The canvas could not start', { cause: error })
-    ),
+    )
+  },
   shouldSuspendRender,
   showRulers: false,
   getRenderState,
@@ -345,6 +356,7 @@ const cursor = computed(() =>
         @dragenter.capture="activatePane"
       >
         <canvas
+          :key="sceneCanvasKey"
           ref="sceneCanvasRef"
           :data-pane-id="paneId"
           data-test-id="scene-canvas-element"

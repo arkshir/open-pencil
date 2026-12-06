@@ -1,5 +1,4 @@
-import { whenever } from '@vueuse/core'
-import { onScopeDispose } from 'vue'
+import { onScopeDispose, watch } from 'vue'
 import type { Ref } from 'vue'
 
 import type { CanvasKit } from '@open-pencil/canvaskit'
@@ -14,6 +13,10 @@ type CanvasKitLoaderOptions = {
   setCanvasKit: (ck: CanvasKit | null) => void
   /** Attempts worker-backed initialization before `getCanvasKit` / main-thread fallback. */
   startWorker?: (canvas: HTMLCanvasElement) => Promise<WorkerSurfaceStartOutcome>
+  /** Allows re-initializing when the host swaps `canvasRef` to recover from a post-transfer worker failure. */
+  shouldReinitOnCanvasSwap?: () => boolean
+  /** Clears pending remount state once a replacement `<canvas>` begins initializing. */
+  onCanvasSwapReinit?: () => void
   /** Whether a surface the canvas can draw on was made. */
   createSurface: (canvas: HTMLCanvasElement) => boolean
   loadFonts: () => Promise<unknown> | undefined
@@ -27,6 +30,8 @@ export function useCanvasKitLoader({
   lifecycle,
   setCanvasKit,
   startWorker,
+  shouldReinitOnCanvasSwap,
+  onCanvasSwapReinit,
   createSurface,
   loadFonts,
   renderNow,
@@ -34,14 +39,16 @@ export function useCanvasKitLoader({
   onFailed
 }: CanvasKitLoaderOptions) {
   const isDestroyed = () => lifecycle.destroyed
+  let initializedCanvas: HTMLCanvasElement | null = null
+  let initGeneration = 0
 
-  async function init() {
-    const canvas = canvasRef.value
-    if (!canvas || isDestroyed()) return
+  async function init(canvas: HTMLCanvasElement, generation: number) {
+    const isStale = () => generation !== initGeneration || isDestroyed()
+    if (isStale()) return
 
     if (startWorker) {
       const outcome = await startWorker(canvas)
-      if (outcome === 'aborted' || isDestroyed()) return
+      if (outcome === 'aborted' || outcome === 'recovering' || isStale()) return
       if (outcome === 'started') {
         renderNow()
         onReady?.()
@@ -51,27 +58,39 @@ export function useCanvasKitLoader({
 
     canvas.dataset.renderThread = 'main'
     setCanvasKit(await getCanvasKit())
-    if (isDestroyed()) return
+    if (isStale()) return
 
     await nextFrame()
-    if (isDestroyed()) return
+    if (isStale()) return
     if (!createSurface(canvas)) throw new Error('WebGL is unavailable, so the canvas cannot draw')
     await loadFonts()
-    if (isDestroyed()) return
+    if (isStale()) return
     renderNow()
     onReady?.()
   }
 
-  // Start once there is a canvas: a CanvasSurface child hands its element over after the
-  // root has mounted, so waiting for mount alone would find none.
-  whenever(
+  // Start once there is a canvas (a CanvasSurface child hands its element over after the root has
+  // mounted), and re-run only when a host swaps in a fresh keyed `<canvas>` after worker failure.
+  watch(
     canvasRef,
-    () =>
-      void init().catch((error: unknown) => {
+    (canvas) => {
+      if (!canvas || isDestroyed()) return
+      if (initializedCanvas === null) {
+        initializedCanvas = canvas
+      } else if (canvas !== initializedCanvas && shouldReinitOnCanvasSwap?.()) {
+        initializedCanvas = canvas
+        onCanvasSwapReinit?.()
+      } else {
+        return
+      }
+      const generation = ++initGeneration
+      void init(canvas, generation).catch((error: unknown) => {
+        if (generation !== initGeneration || isDestroyed()) return
         if (!onFailed) throw error
-        if (!isDestroyed()) onFailed(error)
-      }),
-    { once: true, flush: 'post', immediate: true }
+        onFailed(error)
+      })
+    },
+    { flush: 'post', immediate: true }
   )
 
   onScopeDispose(() => {

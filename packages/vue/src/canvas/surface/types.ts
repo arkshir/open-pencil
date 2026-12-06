@@ -62,6 +62,13 @@ export interface UseCanvasOptions {
    */
   onFailed?: (error: unknown) => void
   /**
+   * Called when a transferred worker `<canvas>` fails post-transfer (for example WebGL2 surface
+   * creation failure or a mid-session worker crash) so the host can replace it with a fresh keyed
+   * `<canvas>` that falls back to the main-thread renderer. Return `false` (or omit the callback)
+   * when the host cannot remount so `onFailed` is invoked instead and loading overlays never hang.
+   */
+  onWorkerRecovery?: (error: unknown) => unknown
+  /**
    * Reports the color space the canvas actually presents, including fallbacks, or null
    * when no surface could be configured.
    */

@@ -31,9 +31,17 @@ import { messageStores } from '#vue/i18n'
  * which means at least that much, so a device at the cap is treated as unknown.
  */
 function reportedDeviceMemory(): number | undefined {
+  if (typeof navigator === 'undefined') return undefined
   // Chromium's Device Memory API; WebKit and Firefox leave it out.
   const gigabytes: unknown = Reflect.get(navigator, 'deviceMemory')
-  if (typeof gigabytes !== 'number' || gigabytes >= 8) return undefined
+  if (
+    typeof gigabytes !== 'number' ||
+    !Number.isFinite(gigabytes) ||
+    gigabytes <= 0 ||
+    gigabytes >= 8
+  ) {
+    return undefined
+  }
   return gigabytes * 1024 ** 3
 }
 
@@ -254,7 +262,7 @@ export function createCanvasSurfaceManager({
   })
 
   function resizeCanvas(canvas: HTMLCanvasElement) {
-    if (released) return
+    if (released || workerSurface.isAwaitingRemount()) return
     if (workerSurface.isTransferred()) {
       workerSurface.resize(canvas)
       return
@@ -295,7 +303,7 @@ export function createCanvasSurfaceManager({
 
   /** A P3 document needs the P3 surface, and vice versa; documents arrive after mount. */
   function refreshPresentation() {
-    if (isDestroyed()) return
+    if (isDestroyed() || workerSurface.isAwaitingRemount()) return
     const canvas = canvasRef.value
     if (!canvas) return
     const currentPresentation = workerSurface.isTransferred()
@@ -340,6 +348,7 @@ export function createCanvasSurfaceManager({
   function restore(canvas: HTMLCanvasElement) {
     if (!released) return
     released = false
+    if (workerSurface.isAwaitingRemount()) return
     if (workerSurface.isTransferred()) {
       void workerSurface.restore(canvas).then((restored) => {
         if (restored && !isDestroyed()) renderLoop.markDirty()
@@ -347,6 +356,7 @@ export function createCanvasSurfaceManager({
       })
       return
     }
+    if (state.renderer && state.glCanvas === canvas) return
     if (createSurface(canvas, { reloadFonts: true })) renderLoop.markDirty()
   }
 
@@ -364,6 +374,8 @@ export function createCanvasSurfaceManager({
   return {
     startWorker: workerSurface.start,
     isWorkerActive: workerSurface.isActive,
+    isAwaitingRemount: workerSurface.isAwaitingRemount,
+    consumeRemount: workerSurface.consumeRemount,
     createSurface,
     resizeCanvas,
     renderNow,
@@ -400,6 +412,8 @@ export function useCanvasSurfaceLifecycle({
     lifecycle,
     setCanvasKit,
     startWorker: surface.startWorker,
+    shouldReinitOnCanvasSwap: surface.isAwaitingRemount,
+    onCanvasSwapReinit: surface.consumeRemount,
     createSurface: surface.createSurface,
     loadFonts: () => surface.getRenderer()?.loadFonts(surface.renderNow),
     renderNow: surface.renderNow,
@@ -414,7 +428,8 @@ export function useCanvasSurfaceLifecycle({
   })
 
   // A hidden page draws nothing, so its tiles shrink to what it showed last until it is back.
-  watch(useDocumentVisibility(), () => surface.applyTileMemory())
+  const doc = typeof document === 'undefined' ? undefined : document
+  watch(useDocumentVisibility({ document: doc }), () => surface.applyTileMemory())
 
   // An editor kept hidden, as a tab another tab replaced, gives its GPU memory back until shown.
   onDeactivated(() => {
