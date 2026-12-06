@@ -2,6 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 
 import { open } from '#core-tests/helpers/fig/archive'
 import {
+  buttonSetFixture,
   exportBothWays,
   fixtureBytes,
   guidKey,
@@ -14,12 +15,15 @@ import { isEqual } from 'es-toolkit/predicate'
 
 import {
   exportFigFile,
+  isFigPagePending,
   populateAllFigPages,
   populateFigPage
 } from '@open-pencil/core/io/formats/fig'
 import type { NodeChange } from '@open-pencil/kiwi/fig/codec'
-import type { SceneGraph } from '@open-pencil/scene-graph'
+import { SceneGraph } from '@open-pencil/scene-graph'
+import { createComponentPropertyId } from '@open-pencil/scene-graph/components'
 import { cloneNodeProps } from '@open-pencil/scene-graph/copy'
+import { createSticky } from '@open-pencil/scene-graph/generated'
 import { expectDefined } from '@open-pencil/test-support/assert'
 
 import {
@@ -298,5 +302,228 @@ describe('writing an edited document into its archive', () => {
     const reopened = await open(exported)
     populateAllFigPages(reopened)
     expect(layerNamed(reopened, 'Card').symbolDescription).toBe('Updated card')
+  })
+
+  test('a visual edit on a nested instance inside a component hydrates unopened pages and updates outer instances', async () => {
+    const source = new SceneGraph()
+    const library = source.getPages()[0]
+    library.name = 'Library'
+    const inner = source.createNode('COMPONENT', library.id, {
+      name: 'Inner',
+      width: 40,
+      height: 40
+    })
+    source.createNode('RECTANGLE', inner.id, { name: 'Dot', width: 20, height: 20 })
+    const outer = source.createNode('COMPONENT', library.id, {
+      name: 'Outer',
+      width: 120,
+      height: 80
+    })
+    expectDefined(
+      source.createInstance(inner.id, outer.id, { name: 'Nested', opacity: 0.5 }),
+      'nested instance'
+    )
+    const used = source.addPage('Used')
+    expectDefined(
+      source.createInstance(outer.id, used.id, { name: 'Outer inst' }),
+      'outer instance'
+    )
+    const initial = await exportFigFile(source)
+
+    const graph = await open(initial)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+    const reopenedNested = layerNamed(graph, 'Nested')
+    expect(reopenedNested.opacity).toBeCloseTo(0.5)
+    graph.updateNode(reopenedNested.id, { opacity: 0.25 })
+
+    const saved = await exportFigFile(graph)
+    expect(hasPendingReaderPages(graph)).toBe(false)
+    const reopened = await open(saved)
+    populateAllFigPages(reopened)
+    const outerInst = layerNamed(reopened, 'Outer inst')
+    const [copiedNested] = reopened.getChildren(outerInst.id)
+    expect(copiedNested.opacity).toBeCloseTo(0.25)
+  })
+
+  test('a visual edit on a nested generated frame inside a component hydrates unopened pages and updates instances', async () => {
+    const source = new SceneGraph()
+    const library = source.getPages()[0]
+    library.name = 'Library'
+    const board = source.createNode('COMPONENT', library.id, {
+      name: 'Board',
+      width: 240,
+      height: 240
+    })
+    const sticky = createSticky(source, board.id, { text: 'Note' })
+    source.updateNode(sticky.id, { name: 'Note' })
+    const used = source.addPage('Used')
+    expectDefined(
+      source.createInstance(board.id, used.id, { name: 'Board inst' }),
+      'board instance'
+    )
+    const initial = await exportFigFile(source)
+
+    const graph = await open(initial)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+    const note = layerNamed(graph, 'Note')
+    graph.updateNode(note.id, { opacity: 0.5 })
+
+    const saved = await exportFigFile(graph)
+    expect(hasPendingReaderPages(graph)).toBe(false)
+    const reopened = await open(saved)
+    populateAllFigPages(reopened)
+    const boardInst = layerNamed(reopened, 'Board inst')
+    const [copiedNote] = reopened.getChildren(boardInst.id)
+    expect(copiedNote.opacity).toBeCloseTo(0.5)
+  })
+
+  test('editing a component set hydrates unopened pages holding instances of its variants', async () => {
+    const { graph: source, variant } = buttonSetFixture()
+    const used = source.addPage('Used')
+    expectDefined(
+      source.createInstance(variant.id, used.id, { name: 'Button inst' }),
+      'variant instance'
+    )
+    const initial = await exportFigFile(source)
+
+    const graph = await open(initial)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+    const reopenedSet = layerNamed(graph, 'Buttons')
+    graph.updateNode(reopenedSet.id, {
+      componentPropertyDefinitions: [
+        ...reopenedSet.componentPropertyDefinitions,
+        {
+          id: createComponentPropertyId(),
+          name: 'Show icon',
+          type: 'BOOLEAN',
+          defaultValue: 'true'
+        }
+      ]
+    })
+
+    const saved = await exportFigFile(graph)
+    expect(hasPendingReaderPages(graph)).toBe(false)
+    const reopened = await open(saved)
+    populateAllFigPages(reopened)
+    expect(layerNamed(reopened, 'Buttons').componentPropertyDefinitions).toContainEqual(
+      expect.objectContaining({ name: 'Show icon', type: 'BOOLEAN', defaultValue: 'true' })
+    )
+    expect(layerNamed(reopened, 'Button inst').type).toBe('INSTANCE')
+  })
+
+  test('a description-only edit on a component set patches only the set without rewriting variants or instances', async () => {
+    const { graph: source, library, variant } = buttonSetFixture()
+    expectDefined(
+      source.createInstance(variant.id, library.id, { name: 'Loaded inst', x: 300 }),
+      'loaded variant instance'
+    )
+    const used = source.addPage('Used')
+    expectDefined(
+      source.createInstance(variant.id, used.id, { name: 'Unloaded inst' }),
+      'unloaded variant instance'
+    )
+    const initial = await exportFigFile(source)
+
+    const graph = await open(initial)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+    graph.updateNode(layerNamed(graph, 'Buttons').id, { symbolDescription: 'Primary button set' })
+
+    const before = recordsOf(initial)
+    const saved = await exportFigFile(graph)
+    const after = recordsOf(saved)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+    const changed = [...after].filter(([guid, record]) => !isEqual(before.get(guid), record))
+    expect(changed.map(([, record]) => record.name)).toEqual(['Buttons'])
+    expect(changed[0]?.[1].symbolDescription).toBe('Primary button set')
+  })
+
+  test('a fills-only edit on a component descendant patches only that layer without loading unopened pages or rewriting untouched instances', async () => {
+    const source = new SceneGraph()
+    const library = source.getPages()[0]
+    library.name = 'Library'
+    const collection = source.createCollection('Tokens')
+    source.createVariable('accent', 'COLOR', collection.id, {
+      r: 0,
+      g: 0.8,
+      b: 0.2,
+      a: 1
+    })
+    const card = source.createNode('COMPONENT', library.id, {
+      name: 'Card',
+      width: 100,
+      height: 40
+    })
+    source.createNode('RECTANGLE', card.id, {
+      name: 'Body',
+      width: 100,
+      height: 40,
+      fills: [
+        { type: 'SOLID', color: { r: 1, g: 0, b: 0, a: 1 }, opacity: 1, visible: true },
+        { type: 'SOLID', color: { r: 0, g: 0, b: 1, a: 1 }, opacity: 0.5, visible: true }
+      ]
+    })
+    expectDefined(source.createInstance(card.id, library.id, { name: 'Plain inst', x: 140 }))
+    expectDefined(source.createInstance(card.id, library.id, { name: 'Session bound', x: 280 }))
+    const used = source.addPage('Used')
+    expectDefined(source.createInstance(card.id, used.id, { name: 'Unloaded inst' }))
+    const initial = await exportFigFile(source)
+
+    const graph = await open(initial)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+    const accentVar = expectDefined(
+      [...graph.variables.values()].find((variable) => variable.name === 'accent')
+    )
+    const [sessionBoundBody] = graph.getChildren(layerNamed(graph, 'Session bound').id)
+    graph.bindVariable(sessionBoundBody.id, 'fills/0/color', accentVar.id)
+
+    const body = layerNamed(graph, 'Body')
+    const nextFills = [
+      { type: 'SOLID' as const, color: { r: 1, g: 0, b: 0, a: 1 }, opacity: 1, visible: true },
+      { type: 'SOLID' as const, color: { r: 0, g: 1, b: 1, a: 1 }, opacity: 0.75, visible: true }
+    ]
+    graph.updateNode(body.id, { fills: nextFills })
+    graph.syncInstances(layerNamed(graph, 'Card').id)
+
+    const before = recordsOf(initial)
+    const saved = await exportFigFile(graph)
+    const after = recordsOf(saved)
+    // Unopened page was not hydrated, Plain inst was not rewritten, and Session bound was updated.
+    expect(hasPendingReaderPages(graph)).toBe(true)
+    const changed = [...after]
+      .filter(([guid, record]) => !isEqual(before.get(guid), record))
+      .map(([, record]) => record.name)
+      .toSorted()
+    expect(changed).toEqual(['Body', 'Session bound'])
+
+    const reopened = await open(saved)
+    populateAllFigPages(reopened)
+    for (const name of ['Plain inst', 'Unloaded inst']) {
+      const [copy] = reopened.getChildren(layerNamed(reopened, name).id)
+      expect(copy.fills[1]?.color).toEqual({ r: 0, g: 1, b: 1, a: 1 })
+    }
+    const [boundCopy] = reopened.getChildren(layerNamed(reopened, 'Session bound').id)
+    expect(boundCopy.fills[1]?.color).toEqual({ r: 0, g: 1, b: 1, a: 1 })
+    expect(boundCopy.boundVariables['fills/0/color']).toBeDefined()
+  })
+
+  test('reverting a non-neutral edit on a component descendant still hydrates unopened pages when source.editedFields records it', async () => {
+    const bytes = await fixtureBytes()
+    const graph = await open(bytes)
+    populateFigPage(graph, pageNamed(graph, 'Library').id)
+    expect(hasPendingReaderPages(graph)).toBe(true)
+
+    const [body] = graph.getChildren(layerNamed(graph, 'Card').id)
+    const originalWidth = body.width
+    graph.updateNode(body.id, { width: originalWidth + 20 })
+    graph.updateNode(body.id, { width: originalWidth })
+    expect(body.source.editedFields).toContain('width')
+
+    const usedPage = pageNamed(graph, 'Used')
+    const boundPage = pageNamed(graph, 'Bound')
+    expect(isFigPagePending(graph, usedPage.id)).toBe(true)
+
+    await exportFigFile(graph)
+    expect(isFigPagePending(graph, usedPage.id)).toBe(false)
+    expect(isFigPagePending(graph, boundPage.id)).toBe(true)
   })
 })

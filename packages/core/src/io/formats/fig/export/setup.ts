@@ -10,15 +10,15 @@ import {
   type FigNodeChangeExportRuntime,
   type SceneNodeExportCache,
   makeCanvasNodeChange,
-  makeDocumentNodeChange,
-  savedPropertyCopyIds
+  makeDocumentNodeChange
 } from '@open-pencil/fig/node-change'
 import type { NodeChange } from '@open-pencil/kiwi/fig/codec'
 import { guidToString, stringToGuid } from '@open-pencil/kiwi/fig/guid'
 import type {
   ComponentPropertyDefinition,
   PluginDataEntry,
-  SceneGraph
+  SceneGraph,
+  SceneNode
 } from '@open-pencil/scene-graph'
 import {
   mapTransitionVariables,
@@ -42,9 +42,15 @@ import {
   LazyAssignedGuidSet,
   LazyNodeGuidMap,
   ownGuid,
-  type ArchiveRecordOwners
+  type ArchiveRecordOwners,
+  type GuidLookup
 } from './guid-index'
-import { collectNodePropertyIds, scanGraphForExport, type GraphExportScan } from './scan'
+import {
+  collectNodePropertyIds,
+  nodeMaxLocalId,
+  scanGraphForExport,
+  type GraphExportScan
+} from './scan'
 import { renderFigThumbnail, type FigThumbnailOptions } from './thumbnail'
 import { assignVariableGuid, assignVariableGuids } from './variables'
 
@@ -91,10 +97,10 @@ function maxClaimedLocalId(
 export function firstUnclaimedLocalId(graph: SceneGraph, reservedIds: Iterable<string>): number {
   let maxNodeLocalId = 0
   for (const node of graph.nodes.values()) {
-    const local = lowSessionLocalId(node.source.id || node.id)
+    const local = nodeMaxLocalId(graph, node)
     if (local > maxNodeLocalId) maxNodeLocalId = local
   }
-  return maxClaimedLocalId(graph, maxNodeLocalId, reservedIds, savedPropertyCopyIds(graph)) + 1
+  return maxClaimedLocalId(graph, maxNodeLocalId, reservedIds) + 1
 }
 
 /** The GUIDs layers keep from the file they were read from, which variables must not take. */
@@ -122,7 +128,7 @@ function assignComponentPropertyGuids(
   localIdCounter: { value: number },
   propertyIdToGuid: Map<string, GUID>,
   assignedGuidValues: Set<string>,
-  nodeSourceGuidValues: Pick<ReadonlySet<string>, 'has'>,
+  nodeSourceGuidValues: GuidLookup,
   intoArchive: boolean
 ): void {
   for (const propertyId of propertyIds) {
@@ -203,20 +209,17 @@ function needsInternalCanvas(
   scopedRecordIds?: ReadonlySet<string>
 ): boolean {
   if (graph.variableCollections.size > 0 || keepsUnreadRecords) return true
+  const requiresInternal = (node: SceneNode) =>
+    node.sharedStyleType !== null || ownsSlotContent(graph, node) || hasMotion(node)
   if (scopedRecordIds) {
     for (const id of scopedRecordIds) {
       const node = graph.nodes.get(id)
-      if (
-        node &&
-        (node.sharedStyleType !== null || ownsSlotContent(graph, node) || hasMotion(node))
-      )
-        return true
+      if (node && requiresInternal(node)) return true
     }
     return false
   }
   for (const node of graph.nodes.values()) {
-    if (node.sharedStyleType !== null || ownsSlotContent(graph, node) || hasMotion(node))
-      return true
+    if (requiresInternal(node)) return true
   }
   return false
 }

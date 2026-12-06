@@ -180,7 +180,7 @@ export function populateReaderExport(
   const live = state.session
   // Every page is already in the graph the target was copied from.
   if (live?.allPagesLoaded()) return undefined
-  const checkpoint = live?.checkpoint() ?? state.checkpoint
+  const checkpoint = currentCheckpoint(state)
   if (!checkpoint || !state.bytes) throw new Error('Missing reader checkpoint')
   const session = createFigDocumentSession(state.bytes, readerSessionOptions(state.diagnostics), {
     graph: target,

@@ -116,6 +116,41 @@ class OverlayMap<K, V> extends Map<K, V> {
   }
 }
 
+function instanceComponentId(node: SceneNode | undefined): string | null {
+  return node?.type === 'INSTANCE' && node.componentId ? node.componentId : null
+}
+
+function addInstanceDelta(
+  map: Map<string, Set<string>>,
+  componentId: string,
+  instanceId: string
+): void {
+  let set = map.get(componentId)
+  if (!set) {
+    set = new Set()
+    map.set(componentId, set)
+  }
+  set.add(instanceId)
+}
+
+function collectInstanceDeltas(source: SceneGraph, baseline: ArchiveBaseline) {
+  const removed = new Map<string, Set<string>>()
+  const added = new Map<string, Set<string>>()
+  for (const id of baseline.created) {
+    if (baseline.before.has(id)) continue
+    const componentId = instanceComponentId(source.nodes.get(id))
+    if (componentId) addInstanceDelta(removed, componentId, id)
+  }
+  for (const [id, before] of baseline.before) {
+    const currentComponent = instanceComponentId(source.nodes.get(id))
+    const previousComponent = instanceComponentId(before)
+    if (currentComponent === previousComponent) continue
+    if (currentComponent) addInstanceDelta(removed, currentComponent, id)
+    if (previousComponent) addInstanceDelta(added, previousComponent, id)
+  }
+  return { removed, added }
+}
+
 /**
  * Incremental `instanceIndex` view for `archivedGraph`: shares `source.instanceIndex` directly
  * when no edited or created layer changed instance membership, and overlays only affected
@@ -125,29 +160,7 @@ function archivedInstanceIndex(
   source: SceneGraph,
   baseline: ArchiveBaseline
 ): Map<string, Set<string>> {
-  const removed = new Map<string, Set<string>>()
-  const added = new Map<string, Set<string>>()
-  const record = (map: Map<string, Set<string>>, componentId: string, instanceId: string) => {
-    let set = map.get(componentId)
-    if (!set) {
-      set = new Set()
-      map.set(componentId, set)
-    }
-    set.add(instanceId)
-  }
-  for (const id of baseline.created) {
-    const current = source.nodes.get(id)
-    if (current?.type === 'INSTANCE' && current.componentId)
-      record(removed, current.componentId, id)
-  }
-  for (const [id, before] of baseline.before) {
-    const current = source.nodes.get(id)
-    const currentComponent = current?.type === 'INSTANCE' ? current.componentId : null
-    const previousComponent = before.type === 'INSTANCE' ? before.componentId : null
-    if (currentComponent === previousComponent) continue
-    if (currentComponent) record(removed, currentComponent, id)
-    if (previousComponent) record(added, previousComponent, id)
-  }
+  const { removed, added } = collectInstanceDeltas(source, baseline)
   if (removed.size === 0 && added.size === 0) return source.instanceIndex
 
   const overrides = new Map<string, Set<string>>()
@@ -168,7 +181,11 @@ function archivedInstanceIndex(
  * the layers edits changed as they were, without the layers added since, and with the variables
  * and settings it opened with. Untouched layers stay shared with `source` without cloning.
  */
-function archivedGraph(source: SceneGraph, baseline: ArchiveBaseline): SceneGraph {
+function archivedGraph(
+  source: SceneGraph,
+  baseline: ArchiveBaseline,
+  styleDelta: boolean
+): SceneGraph {
   const graph = new SceneGraph()
   graph.rootId = source.rootId
   graph.nodes = new OverlayMap<string, SceneNode>(source.nodes, baseline.before, baseline.created)
@@ -181,8 +198,9 @@ function archivedGraph(source: SceneGraph, baseline: ArchiveBaseline): SceneGrap
   graph.figSchemaDeflated = source.figSchemaDeflated
   // The document record compares with the settings the archive saved, as the layers do.
   graph.documentColorSpace = baseline.settings.colorSpace
-  graph.documentKind = source.documentKind
+  graph.documentKind = baseline.settings.kind
   graph.enabledLibraries = new Map(baseline.settings.libraries)
+  if (!styleDelta) graph.sharedStyleIndex.seedFrom(source.sharedStyleIndex)
   return graph
 }
 
@@ -216,7 +234,8 @@ async function baselineRecords(
   const { source, runtime, info, owners, blobs, liveSetup, write } = input
   const baseline = archiveBaseline(source)
   if (!baseline) return null
-  const graph = archivedGraph(source, baseline)
+  const styleDelta = hasSharedStyleDelta(source, baseline)
+  const graph = archivedGraph(source, baseline, styleDelta)
   // A layer loaded after an edit has no state before it to compare with, so it is written whole.
   const ids = new Set(
     [...guids].flatMap((guid) => {
@@ -226,7 +245,7 @@ async function baselineRecords(
   )
   // Reuse the live graph's static style maps when no style layer changed, keeping `resolvedNodes`
   // separate so baseline variable values resolve against the archived variables and modes.
-  const exportCache: SceneNodeExportCache = hasSharedStyleDelta(source, baseline)
+  const exportCache: SceneNodeExportCache = styleDelta
     ? {}
     : {
         styleReferences: liveSetup.exportCache.styleReferences,

@@ -2,11 +2,13 @@ import { afterEach, describe, expect, test } from 'bun:test'
 
 import { nextTick, shallowRef } from 'vue'
 
+import { createAnimationFrameQueue } from '@open-pencil/test-support/frame'
+
 import { nextFrame, nextShownFrame } from '#vue/shared/frame'
 
 const saved = {
-  request: globalThis.requestAnimationFrame,
-  cancel: globalThis.cancelAnimationFrame
+  request: Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame'),
+  cancel: Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame')
 }
 
 /**
@@ -14,25 +16,13 @@ const saved = {
  * hide, as a browser hides a background tab.
  */
 function page(initial: DocumentVisibilityState) {
-  const visibility = shallowRef<DocumentVisibilityState>(initial)
-  const pending = new Map<number, FrameRequestCallback>()
-  let next = 0
-  globalThis.requestAnimationFrame = (callback) => {
-    pending.set(++next, callback)
-    return next
-  }
-  globalThis.cancelAnimationFrame = (id) => {
-    pending.delete(id)
-  }
+  const frames = createAnimationFrameQueue()
+  globalThis.requestAnimationFrame = frames.requestAnimationFrame
+  globalThis.cancelAnimationFrame = frames.cancelAnimationFrame
   return {
-    visibility,
-    pending,
-    draw() {
-      for (const [id, callback] of pending) {
-        pending.delete(id)
-        callback(0)
-      }
-    }
+    visibility: shallowRef<DocumentVisibilityState>(initial),
+    pending: frames.pending,
+    draw: () => frames.draw()
   }
 }
 
@@ -48,8 +38,10 @@ async function settled(promise: Promise<void>): Promise<boolean> {
 }
 
 afterEach(() => {
-  globalThis.requestAnimationFrame = saved.request
-  globalThis.cancelAnimationFrame = saved.cancel
+  if (saved.request) Object.defineProperty(globalThis, 'requestAnimationFrame', saved.request)
+  else Reflect.deleteProperty(globalThis, 'requestAnimationFrame')
+  if (saved.cancel) Object.defineProperty(globalThis, 'cancelAnimationFrame', saved.cancel)
+  else Reflect.deleteProperty(globalThis, 'cancelAnimationFrame')
 })
 
 describe('waiting for the next frame', () => {
@@ -75,6 +67,14 @@ describe('waiting for the next frame', () => {
     shown.visibility.value = 'hidden'
     expect(await settled(frame)).toBe(true)
     expect(shown.pending.size).toBe(0)
+  })
+
+  test('resolves at once when requestAnimationFrame is unavailable', async () => {
+    const shown = page('visible')
+    // Headless runtimes have no animation frame loop to wait for.
+    Reflect.deleteProperty(globalThis, 'requestAnimationFrame')
+    expect(await settled(nextFrame({ visibility: shown.visibility }))).toBe(true)
+    await expect(nextShownFrame({ visibility: shown.visibility })).resolves.toBeUndefined()
   })
 
   // Placing the view needs the canvas's size, which a hidden tab never reports.
@@ -120,12 +120,12 @@ describe('waiting for the next frame', () => {
   })
 
   test('resolves when the frame comes back at once, as a test double may run it', async () => {
-    const visibility = shallowRef<DocumentVisibilityState>('visible')
+    const shown = page('visible')
     globalThis.requestAnimationFrame = (callback) => {
       callback(0)
       return 1
     }
     globalThis.cancelAnimationFrame = () => undefined
-    expect(await settled(nextFrame({ visibility }))).toBe(true)
+    expect(await settled(nextFrame({ visibility: shown.visibility }))).toBe(true)
   })
 })

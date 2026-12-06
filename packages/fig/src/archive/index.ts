@@ -1,4 +1,3 @@
-import { bytesToHex } from '@noble/hashes/utils.js'
 import { unzipSync, zipSync, type Unzipped, type Zippable } from 'fflate'
 import * as v from 'valibot'
 
@@ -13,7 +12,7 @@ import {
 } from '@open-pencil/kiwi/fig/container'
 import { decodeFigKiwiCanvas, parseFigKiwiContainer } from '@open-pencil/kiwi/fig/parse'
 import type { HeaderFields } from '@open-pencil/kiwi/schema-runtime'
-import { computeImageHash } from '@open-pencil/scene-graph/images'
+import { computeImageHashAsync } from '@open-pencil/scene-graph/images'
 import type { Color, Rect, Size } from '@open-pencil/scene-graph/primitives'
 
 import { figArchiveMetaSchema, type FigArchiveMetaJSON } from '../schema'
@@ -159,14 +158,18 @@ export function parseFigBuffer(
   }
 }
 
-/** A `.fig` file's parts with its Kiwi message still encoded, for copying records as bytes. */
-export interface FigArchiveParts {
+/** The encoded `canvas.fig` payload of a `.fig` archive. */
+export interface FigArchiveCanvasParts {
   schemaDeflated: Uint8Array
   /** The inflated Kiwi message. */
   dataRaw: Uint8Array
   figKiwiVersion: number
   /** A design file or a FigJam board, by the canvas's header. */
   kind: FigFileKind
+}
+
+/** The stored media and preview entries of a `.fig` archive. */
+export interface FigArchiveMedia {
   images: Array<[string, Uint8Array]>
   /** Video clips, kept so a patched archive still holds the clips its video paints name. */
   videos: Array<[string, Uint8Array]>
@@ -237,59 +240,25 @@ function mediaFromEntries(bytes: Uint8Array, entries: readonly ZipEntry[]) {
 }
 
 /** The `canvas.fig` payload of an archive, without scanning its media or metadata entries. */
-export function readFigArchiveCanvasParts(buffer: ArrayBuffer): {
-  schemaDeflated: Uint8Array
-  dataRaw: Uint8Array
-  figKiwiVersion: number
-  kind: FigFileKind
-} {
+export function readFigArchiveCanvasParts(buffer: ArrayBuffer): FigArchiveCanvasParts {
   const bytes = new Uint8Array(buffer)
   if (parseFigKiwiChunks(bytes)) return canvasParts(bytes)
   return canvasPartsFromEntries(bytes, readArchiveZipEntries(bytes))
-}
-
-interface FigArchiveMedia {
-  images: Array<[string, Uint8Array]>
-  videos: Array<[string, Uint8Array]>
-  thumbnailPNG: Uint8Array | null
-  metaJSON: string | null
-}
-
-function bareContainerMedia(chunks: readonly Uint8Array[]): FigArchiveMedia {
-  return {
-    images: [],
-    videos: [],
-    thumbnailPNG: chunks.slice(2).find(isPNG) ?? null,
-    metaJSON: null
-  }
 }
 
 /** Stored media and thumbnail entries of an archive, read from its ZIP directory as views. */
 export function readFigArchiveMedia(buffer: ArrayBuffer): FigArchiveMedia {
   const bytes = new Uint8Array(buffer)
   const chunks = parseFigKiwiChunks(bytes)
-  if (chunks) return bareContainerMedia(chunks)
-  return mediaFromEntries(bytes, readArchiveZipEntries(bytes))
-}
-
-/**
- * A `.fig` file's parts, read through its ZIP directory: stored entries, as images are, stay views
- * of `buffer` rather than copies, so patching a large archive does not hold its images twice.
- */
-export function readFigArchiveParts(buffer: ArrayBuffer): FigArchiveParts {
-  const bytes = new Uint8Array(buffer)
-  const chunks = parseFigKiwiChunks(bytes)
   if (chunks) {
     return {
-      ...canvasParts(bytes),
-      ...bareContainerMedia(chunks)
+      images: [],
+      videos: [],
+      thumbnailPNG: chunks.slice(2).find(isPNG) ?? null,
+      metaJSON: null
     }
   }
-  const entries = readArchiveZipEntries(bytes)
-  return {
-    ...canvasPartsFromEntries(bytes, entries),
-    ...mediaFromEntries(bytes, entries)
-  }
+  return mediaFromEntries(bytes, readArchiveZipEntries(bytes))
 }
 
 /** Whether `thumbnailPNG` and `metaJSON` carry a real preview a patched save can keep as is. */
@@ -299,20 +268,6 @@ export function hasReusableArchiveThumbnail(
 ): boolean {
   if (!thumbnailPNG || !metaJSON) return false
   return hasUsablePNGDimensions(thumbnailPNG) && readFigArchiveMeta(metaJSON).success
-}
-
-async function sha1Hex(data: Uint8Array): Promise<string> {
-  if (typeof crypto === 'undefined') return computeImageHash(data)
-  try {
-    const view =
-      data.buffer instanceof ArrayBuffer
-        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-        : data.slice()
-    const digest = await crypto.subtle.digest('SHA-1', view)
-    return bytesToHex(new Uint8Array(digest))
-  } catch {
-    return computeImageHash(data)
-  }
 }
 
 const archiveImagesVerified = new WeakMap<ArrayBuffer, Promise<boolean>>()
@@ -330,7 +285,7 @@ export function figArchiveImagesNamedForFigma(buffer: ArrayBuffer): Promise<bool
       const entries = readZipDirectory(bytes)
       if (!entries) return true
       for (const [name, data] of zipFolderEntries(bytes, entries, 'images/')) {
-        if ((await sha1Hex(data)) !== name) return false
+        if ((await computeImageHashAsync(data)) !== name) return false
       }
       return true
     })()

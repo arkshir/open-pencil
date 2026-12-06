@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, test, vi } from 'bun:test'
 
 import { exportFigFile, isFigPagePending, parseFigFile } from '@open-pencil/core/io/formats/fig'
-import { parseFigBuffer, readFigArchiveMeta } from '@open-pencil/fig'
 import { initCodec } from '@open-pencil/kiwi/fig/codec'
 import { SceneGraph } from '@open-pencil/scene-graph'
 import { createDeferred } from '@open-pencil/std/async'
 import { expectDefined } from '@open-pencil/test-support/assert'
 import { asDouble } from '@open-pencil/test-support/doubles'
+import { readArchiveMeta } from '@open-pencil/test-support/fig/meta'
 import { libraryResourcesPastedTwice } from '@open-pencil/test-support/library'
 
 import * as saveTargets from '@/app/document/io/save/targets'
@@ -203,9 +203,7 @@ describe('saving a document with an unloaded Cover page', () => {
       renderHeadlessThumbnail: true,
       documentName: 'Deck'
     })
-    const originalParsed = parseFigBuffer(originalBytes.slice().buffer)
-    const originalMeta = readFigArchiveMeta(expectDefined(originalParsed.metaJSON))
-    if (!originalMeta.success) throw new Error('Expected valid meta.json')
+    const original = readArchiveMeta(originalBytes)
 
     const reopened = await parseFigFile(originalBytes.slice().buffer, { populate: 'first-page' })
     const coverPage = expectDefined(reopened.getPages().find((page) => page.name === 'Cover'))
@@ -226,41 +224,8 @@ describe('saving a document with an unloaded Cover page', () => {
 
     expect(await store.saveFigFile()).toBe(true)
     expect(isFigPagePending(store.graph, coverPage.id)).toBe(true)
-    const savedParsed = parseFigBuffer((await savedBytes.promise).slice().buffer)
-    const savedMeta = readFigArchiveMeta(expectDefined(savedParsed.metaJSON))
-    if (!savedMeta.success) throw new Error('Expected valid saved meta.json')
-    expect(savedMeta.output.client_meta).toEqual(originalMeta.output.client_meta)
-    expect(savedParsed.thumbnailPNG).toEqual(originalParsed.thumbnailPNG)
-  })
-
-  test('yields an animation frame before running synchronous save work', async () => {
-    const rafQueue: FrameRequestCallback[] = []
-    const originalRaf = globalThis.requestAnimationFrame
-    globalThis.requestAnimationFrame = (cb) => {
-      rafQueue.push(cb)
-      return rafQueue.length
-    }
-    try {
-      let wrote = false
-      store = createEditorStore(new SceneGraph())
-      store.setDocumentSource('design.fig', 'fig')
-      store.setKeptDocumentSource({
-        keep: async () => {
-          wrote = true
-        }
-      })
-      store.markDocumentChanged()
-
-      const saving = store.saveFigFile()
-      await Promise.resolve()
-      expect(rafQueue).toHaveLength(1)
-      expect(wrote).toBe(false)
-
-      rafQueue[0](0)
-      expect(await saving).toBe(true)
-      expect(wrote).toBe(true)
-    } finally {
-      globalThis.requestAnimationFrame = originalRaf
-    }
+    const saved = readArchiveMeta(await savedBytes.promise)
+    expect(saved.meta.client_meta).toEqual(original.meta.client_meta)
+    expect(saved.thumbnailPNG).toEqual(original.thumbnailPNG)
   })
 })

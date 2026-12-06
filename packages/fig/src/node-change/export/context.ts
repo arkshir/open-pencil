@@ -120,10 +120,7 @@ export function withExportCache<T>(
   return result
 }
 
-export interface SceneNodeToKiwiContext {
-  styleReferences?: ReadonlyMap<string, StyleReference>
-  /** Local styles' node IDs by the style IDs layers name them with, built on first use. */
-  styleNodeIds?: ReadonlyMap<string, string>
+export interface SceneNodeToKiwiContext extends SceneNodeExportCache {
   graph: SceneGraph
   blobs: FigBlobTable
   nodeIdToGuid?: Map<string, GUID>
@@ -164,9 +161,6 @@ export interface SceneNodeToKiwiContext {
   keyframeRecords?: KiwiNodeChange[]
   /** Plugin data a node is written with instead of its own, by node ID. */
   pluginDataOverrides?: ReadonlyMap<string, PluginDataEntry[]>
-  /** Nodes with their bindings resolved, kept for the length of one export. */
-  resolvedNodes?: WeakMap<SceneNode, SceneNode>
-  textStyles?: TextStyleLookup
   fractionalPosition: (index: number) => string
   mapToFigmaType: (type: SceneNode['type']) => string
   fillToKiwiPaint: (fill: SceneNode['fills'][number]) => Paint

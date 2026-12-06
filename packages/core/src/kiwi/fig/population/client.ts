@@ -487,10 +487,7 @@ export function createPopulationWorkerClient(
 }
 
 /** Hydrate a pending page, preferring the population worker when active so decoding stays off-thread. */
-export async function populatePendingFigPage(
-  graph: SceneGraph,
-  pageId: string
-): Promise<boolean> {
+export async function populatePendingFigPage(graph: SceneGraph, pageId: string): Promise<boolean> {
   if (!isReaderPagePending(graph, pageId)) return false
   const populated = await createFigPopulationWorker(graph)?.populate(pageId)
   if (populated !== null && populated !== undefined) return populated

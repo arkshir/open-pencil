@@ -79,6 +79,23 @@ export class SharedStyleIndex {
     this.indexed = null
   }
 
+  /**
+   * Seed this index from `other` for a read-only overlay graph whose shared style layers are
+   * unchanged, avoiding a full-graph scan over the overlay's node map.
+   */
+  seedFrom(other: SharedStyleIndex): void {
+    other.current()
+    this.nodeIdsByStyleId.clear()
+    this.styleNodeIds.clear()
+    for (const [key, ids] of other.nodeIdsByStyleId) {
+      this.nodeIdsByStyleId.set(key, new Set(ids))
+    }
+    for (const id of other.styleNodeIds) {
+      this.styleNodeIds.add(id)
+    }
+    this.indexed = this.nodes()
+  }
+
   private current(): NodeMap {
     const nodes = this.nodes()
     if (this.indexed !== nodes) {

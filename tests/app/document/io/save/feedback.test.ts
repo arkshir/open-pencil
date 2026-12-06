@@ -9,6 +9,7 @@ import {
   startSaveProgress
 } from '@/app/document/io/save/feedback'
 import { toast } from '@/app/shell/ui'
+import { formatBytes } from '@/components/ui/feedback/progress'
 
 afterEach(() => {
   for (const entry of toast.toasts.value) toast.remove(entry.id)
@@ -213,7 +214,7 @@ describe('save feedback', () => {
       while (!(await reader.read()).done) {
         // drain
       }
-      expect(toast.toasts.value[0]?.progressLabel).toBe('2.0 KiB')
+      expect(toast.toasts.value[0]?.progressLabel).toBe(formatBytes(2048))
     } finally {
       progress.end()
       jest.useRealTimers()

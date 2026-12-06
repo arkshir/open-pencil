@@ -55,7 +55,12 @@ import {
 import { isReaderPagePending, readerCheckpoint } from '#core/kiwi/fig/session/document-state'
 
 import { keepCitedBlobs } from './blobs'
-import { addComponentInstances, loadComponentUsePages } from './components'
+import {
+  addComponentInstances,
+  affectedComponentSets,
+  componentEditAffectsInstances,
+  loadComponentUsePages
+} from './components'
 import { narrowToChangedFields, type RecordWriter } from './fields'
 import { addKeptComponents, keptUsedOnUnloadedPages } from './kept'
 import { recordOwner } from './owner'
@@ -105,17 +110,11 @@ function addSetVariants(
   changes: ArchiveChangeSummary,
   add: (id: string) => unknown
 ): void {
+  const baseline = archiveBaseline(graph)
   const sets = new Set<string>()
   for (const id of changes.touched) {
-    const node = graph.getNode(id)
-    if (node?.type === 'COMPONENT_SET') sets.add(id)
-    const parent = node?.parentId ? graph.getNode(node.parentId) : undefined
-    if (
-      node?.type === 'COMPONENT' &&
-      parent?.type === 'COMPONENT_SET' &&
-      node.componentPropertyDefinitions.some((definition) => definition.type !== 'VARIANT')
-    )
-      sets.add(parent.id)
+    if (!componentEditAffectsInstances(graph, baseline, id)) continue
+    for (const setId of affectedComponentSets(graph, baseline, id)) sets.add(setId)
   }
   for (const id of sets) {
     add(id)
@@ -544,30 +543,29 @@ export async function writePatchedFigFile(
   const thumbnailContext = { graph: built.graph, archive, owners: archived, options }
   const isNewImage = (image: { name: string }) =>
     !archivedHashSet.has(image.name.replace(/^images\//, ''))
-  const compressionLevel = figCompressionLevel(source)
-  if (
-    await canKeepArchiveThumbnail({
-      ...thumbnailContext,
-      info,
-      changes,
-      plannedRecords: built.plan.records
-    })
-  ) {
-    return archive.patch(built.patch, {
-      keepArchiveThumbnail: true,
-      documentName: options.documentName,
-      images: figImageEntries(newOrRenamedImages, built.imageNames).filter(isNewImage),
-      compressionLevel,
-      kind: source.documentKind
-    })
-  }
-  await ensureThumbnailPageLoaded(thumbnailContext)
-  const extras = await figFileExtras(built.graph, newOrRenamedImages, built.imageNames, options)
-  return archive.patch(built.patch, {
-    thumbnailPNG: extras.thumbnailPNG,
-    metaJSON: extras.metaJSON,
-    images: extras.images.filter(isNewImage),
-    compressionLevel,
-    kind: source.documentKind
+  const keepThumbnail = await canKeepArchiveThumbnail({
+    ...thumbnailContext,
+    info,
+    changes,
+    plannedRecords: built.plan.records
   })
+  let extras = null
+  if (!keepThumbnail) {
+    await ensureThumbnailPageLoaded(thumbnailContext)
+    extras = await figFileExtras(built.graph, newOrRenamedImages, built.imageNames, options)
+  }
+  const images = (
+    extras ? extras.images : figImageEntries(newOrRenamedImages, built.imageNames)
+  ).filter(isNewImage)
+  const common = {
+    images,
+    compressionLevel: figCompressionLevel(source),
+    kind: source.documentKind
+  }
+  return archive.patch(
+    built.patch,
+    extras
+      ? { ...common, thumbnailPNG: extras.thumbnailPNG, metaJSON: extras.metaJSON }
+      : { ...common, keepArchiveThumbnail: true, documentName: options.documentName }
+  )
 }

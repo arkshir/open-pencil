@@ -39,6 +39,14 @@ function placeholderThumbnail(): FigThumbnail {
   }
 }
 
+/** Whether `options` can draw a real preview instead of falling back to the 1×1 placeholder. */
+export function canRenderFigThumbnail(options: FigThumbnailOptions): boolean {
+  return Boolean(
+    (options.ck && options.renderer) ||
+    (options.renderHeadlessThumbnail && !IS_BROWSER && !IS_TAURI)
+  )
+}
+
 async function renderFigThumbnailPNG(
   graph: SceneGraph,
   { pageId, nodeIds }: ThumbnailSubject,
@@ -64,17 +72,16 @@ export async function renderFigThumbnail(
   subject: ThumbnailSubject | null,
   options: FigThumbnailOptions
 ): Promise<FigThumbnail> {
-  const frame = subject
-    ? thumbnailFrame(
-        graph,
-        subject.pageId,
-        THUMBNAIL_WIDTH,
-        THUMBNAIL_HEIGHT,
-        'contain',
-        subject.nodeIds
-      )
-    : null
-  if (!subject || !frame) return placeholderThumbnail()
+  if (!subject || !canRenderFigThumbnail(options)) return placeholderThumbnail()
+  const frame = thumbnailFrame(
+    graph,
+    subject.pageId,
+    THUMBNAIL_WIDTH,
+    THUMBNAIL_HEIGHT,
+    'contain',
+    subject.nodeIds
+  )
+  if (!frame) return placeholderThumbnail()
   const png = await renderFigThumbnailPNG(graph, subject, frame, options).catch(
     (error: unknown) => {
       console.warn('[.fig] Could not draw the file preview:', error)

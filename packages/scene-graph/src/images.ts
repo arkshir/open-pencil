@@ -24,6 +24,27 @@ export function computeImageHash(data: Uint8Array): string {
   return hash
 }
 
+/**
+ * Asynchronous companion to `computeImageHash` that prefers WebCrypto SHA-1 when available,
+ * falling back to synchronous SHA-1 and sharing `imageHashes`.
+ */
+export async function computeImageHashAsync(data: Uint8Array): Promise<string> {
+  const known = imageHashes.get(data)
+  if (known) return known
+  if (typeof crypto === 'undefined') return computeImageHash(data)
+  try {
+    const view =
+      data.buffer instanceof ArrayBuffer
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : data.slice()
+    const hash = bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-1', view)))
+    imageHashes.set(data, hash)
+    return hash
+  } catch {
+    return computeImageHash(data)
+  }
+}
+
 export type ImageMimeType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | 'image/avif'
 
 /** The image types documents store, by the name `image-size` gives each format. */

@@ -1,7 +1,10 @@
 import { parseGuidOrNull } from '@open-pencil/fig/node-change'
-import { stringToGuid } from '@open-pencil/kiwi/fig/guid'
+import { guidToString, stringToGuid } from '@open-pencil/kiwi/fig/guid'
 import type { SceneGraph, SceneNode } from '@open-pencil/scene-graph'
 import type { GUID } from '@open-pencil/scene-graph/primitives'
+
+/** Minimal membership check for claimed GUID strings (satisfied by `ReadonlySet` and `ReadonlyMap`). */
+export type GuidLookup = Pick<ReadonlySet<string>, 'has'>
 
 /** Bidirectional map between an archive's record GUIDs and the layers they became. */
 export interface ArchiveRecordOwners {
@@ -23,7 +26,7 @@ export function ownGuid(
 ): GUID | null {
   const guid = parseGuidOrNull(id)
   if (!guid) return null
-  const key = `${guid.sessionID}:${guid.localID}`
+  const key = guidToString(guid)
   const owner = sourceOwners.get(key)
   return (owner !== undefined && owner !== id) || assignedGuidValues.has(key) ? null : guid
 }
@@ -32,7 +35,7 @@ export function ownGuid(
  * Whether a layer was opened from a file. A style keeps an ID of its own in `source.id`, which
  * only names a saved record when it spells a GUID; one made by token import or paste does not.
  */
-export function savedFromFile(node: SceneNode): boolean {
+function savedFromFile(node: SceneNode): boolean {
   if (!node.source.id) return false
   return node.sharedStyleType === null || parseGuidOrNull(node.source.id) !== null
 }
@@ -55,7 +58,7 @@ export function archiveRecordIdSet(ids: readonly string[] | undefined): Readonly
  * Reverse lookup for `recordOwners` preserving first-entry-wins semantics when mapping `nodeId`
  * back to its archive record GUID.
  */
-export function invertRecordOwners(recordOwners: ReadonlyMap<string, string>): Map<string, string> {
+function invertRecordOwners(recordOwners: ReadonlyMap<string, string>): Map<string, string> {
   const byNode = new Map<string, string>()
   for (const [guid, nodeId] of recordOwners) {
     if (!byNode.has(nodeId)) byNode.set(nodeId, guid)
@@ -197,7 +200,7 @@ export class LazyNodeGuidMap extends Map<string, GUID> {
     const guid = ownGuid(node.id, this.sourceOwners, this.assignedGuidValues)
     if (!guid) return undefined
     super.set(node.id, guid)
-    this.assignedGuidValues.add(`${guid.sessionID}:${guid.localID}`)
+    this.assignedGuidValues.add(guidToString(guid))
     return guid
   }
 

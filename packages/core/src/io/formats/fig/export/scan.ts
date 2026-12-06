@@ -1,5 +1,6 @@
 import { isEqual } from 'es-toolkit/predicate'
 
+import { readEffectiveFigmaRawField } from '@open-pencil/fig'
 import { lowSessionLocalId, variantSavedCopyMaxLocalId } from '@open-pencil/fig/node-change'
 import type { ComponentPropertyDefinition, SceneGraph, SceneNode } from '@open-pencil/scene-graph'
 import { readBehaviour } from '@open-pencil/scene-graph/behaviours'
@@ -47,6 +48,13 @@ export function collectNodePropertyIds(
   }
 }
 
+/** Highest low-session local ID claimed by `node` (its source/own ID or variant property copies). */
+export function nodeMaxLocalId(graph: SceneGraph, node: SceneNode): number {
+  const local = lowSessionLocalId(node.source.id || node.id)
+  if (node.type !== 'COMPONENT') return local
+  return Math.max(local, variantSavedCopyMaxLocalId(graph, node))
+}
+
 /** Single-pass graph scan replacing five separate scans over `graph.nodes`. */
 export function scanGraphForExport(graph: SceneGraph): GraphExportScan {
   const sourceOwners = new Map<string, string>()
@@ -56,24 +64,14 @@ export function scanGraphForExport(graph: SceneGraph): GraphExportScan {
   let maxNodeLocalId = 0
 
   for (const node of graph.nodes.values()) {
-    const sourceId = node.source.id
-    if (sourceId) {
-      sourceOwners.set(sourceId, node.id)
-      const local = lowSessionLocalId(sourceId)
-      if (local > maxNodeLocalId) maxNodeLocalId = local
-    } else {
-      const local = lowSessionLocalId(node.id)
-      if (local > maxNodeLocalId) maxNodeLocalId = local
-    }
+    if (node.source.id) sourceOwners.set(node.source.id, node.id)
+    const local = nodeMaxLocalId(graph, node)
+    if (local > maxNodeLocalId) maxNodeLocalId = local
 
     collectNodePropertyIds(node, propertyIds, componentPropertyDefinitionsById)
 
     if (node.pluginData.length > 0 && readBehaviour(node)) {
       behaviourNodeIds.push(node.id)
-    }
-    if (node.type === 'COMPONENT') {
-      const copyLocal = variantSavedCopyMaxLocalId(graph, node)
-      if (copyLocal > maxNodeLocalId) maxNodeLocalId = copyLocal
     }
   }
 
@@ -99,17 +97,13 @@ function createdNodeAffectsScan(source: SceneGraph, node: SceneNode, nextLocalId
   )
 }
 
-function sameField<T>(before: T, after: T): boolean {
-  return before === after || isEqual(before, after)
-}
-
 function editedNodeAffectsScan(before: SceneNode, after: SceneNode | undefined): boolean {
-  if (!after || before.source.id !== after.source.id) return true
+  if (!after || before.source.id !== after.source.id || before.type !== after.type) return true
   if (
-    !sameField(before.componentPropertyDefinitions, after.componentPropertyDefinitions) ||
-    !sameField(before.componentPropertyReferences, after.componentPropertyReferences) ||
-    !sameField(before.componentPropertyAssignments, after.componentPropertyAssignments) ||
-    !sameField(before.variantPropSpecs, after.variantPropSpecs)
+    !isEqual(before.componentPropertyDefinitions, after.componentPropertyDefinitions) ||
+    !isEqual(before.componentPropertyReferences, after.componentPropertyReferences) ||
+    !isEqual(before.componentPropertyAssignments, after.componentPropertyAssignments) ||
+    !isEqual(before.variantPropSpecs, after.variantPropSpecs)
   ) {
     return true
   }
@@ -119,12 +113,12 @@ function editedNodeAffectsScan(before: SceneNode, after: SceneNode | undefined):
   ) {
     return true
   }
-  if (before.type !== 'COMPONENT' && after.type !== 'COMPONENT') return false
+  if (before.type !== 'COMPONENT') return false
   return (
     before.parentId !== after.parentId ||
-    !sameField(
-      before.source.fig.rawNodeFields.componentPropDefs,
-      after.source.fig.rawNodeFields.componentPropDefs
+    !isEqual(
+      readEffectiveFigmaRawField(before, 'componentPropDefs'),
+      readEffectiveFigmaRawField(after, 'componentPropDefs')
     )
   )
 }

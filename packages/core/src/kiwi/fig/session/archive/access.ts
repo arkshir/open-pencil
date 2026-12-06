@@ -106,22 +106,7 @@ export function localFigArchive(
   }
 }
 
-type ArchiveResponse = Extract<
-  FigSessionResponse,
-  {
-    type:
-      | 'original-archive-result'
-      | 'archive-info-result'
-      | 'component-pages-result'
-      | 'record-pages-result'
-      | 'images-named-for-figma-result'
-      | 'patch-canvas-result'
-      | 'patch-archive-result'
-      | 'archive-error'
-  }
->
-
-const ARCHIVE_RESPONSES = new Set<FigSessionResponse['type']>([
+const ARCHIVE_RESPONSE_TYPES = [
   'original-archive-result',
   'archive-info-result',
   'component-pages-result',
@@ -130,7 +115,14 @@ const ARCHIVE_RESPONSES = new Set<FigSessionResponse['type']>([
   'patch-canvas-result',
   'patch-archive-result',
   'archive-error'
-])
+] as const satisfies ReadonlyArray<FigSessionResponse['type']>
+
+type ArchiveResponse = Extract<
+  FigSessionResponse,
+  { type: (typeof ARCHIVE_RESPONSE_TYPES)[number] }
+>
+
+const ARCHIVE_RESPONSES = new Set<FigSessionResponse['type']>(ARCHIVE_RESPONSE_TYPES)
 
 type ArchivePort = Pick<MessagePort, 'postMessage' | 'addEventListener' | 'close'>
 type ArchiveWorker = Pick<Worker, 'terminate' | 'addEventListener'>

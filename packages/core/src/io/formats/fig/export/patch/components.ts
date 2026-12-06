@@ -1,8 +1,9 @@
+import { compact, uniq, uniqBy, xor } from 'es-toolkit/array'
+import { omit } from 'es-toolkit/object'
 import { isEqual } from 'es-toolkit/predicate'
 
 import type { SceneGraph, SceneNode } from '@open-pencil/scene-graph'
-import { CORNER_FIELDS } from '@open-pencil/scene-graph/fields'
-import { STYLE_LINK_FIELDS } from '@open-pencil/scene-graph/shared-styles'
+import { isGeneratedFrame } from '@open-pencil/scene-graph/generated'
 import { slotPropertyId } from '@open-pencil/scene-graph/slots'
 
 import type { ArchiveRecordOwners } from '#core/io/formats/fig/export/guid-index'
@@ -21,34 +22,36 @@ import { readerCheckpoint } from '#core/kiwi/fig/session/document-state'
  * (`opacity`, `blendMode`, corner radii, styles, layout grids) directly on the record, and
  * reopening lets those placed fields overwrite the component's (`createOccurrence`).
  */
-const COMPONENT_ROOT_NEUTRAL_FIELDS: ReadonlySet<string> = new Set([
+const COMPONENT_ROOT_NEUTRAL_FIELDS: ReadonlySet<keyof SceneNode> = new Set<keyof SceneNode>([
   'expanded',
   'symbolDescription'
 ])
 
 /**
  * Non-root descendant fields inside a component whose edit never alters any instance's saved
- * `.fig` record (`derivedSymbolData` or `symbolOverrides`): layout and outlines never depend on
- * them, and instances either inherit them from the component layer's own record or keep their
- * own override untouched.
+ * `.fig` record (`derivedSymbolData` or `symbolOverrides`): each serializes independently with
+ * no cross-field coupling, layout and outlines never depend on them, and archived instances
+ * either inherit them from the component layer's own record or already carry their own protected
+ * override claim (including `fillPaints` claims for fill variable bindings). An instance whose
+ * fill binding was newly added in the current session is already in `changes.touched`.
  *
  * Fields intentionally excluded:
- * - `fills`, `strokes`, `effects` (an instance overriding a paint/effect variable binding writes
- *   the merged paint/effect list on its override claim)
- * - geometry, layout, text, outlines, visibility, `clipsContent`, `boundVariables`,
- *   `variableModes`, component property fields, and `pluginData`
+ * - `strokes`, `effects`, individual corner radii (`independentCorners` / per-corner radii couple
+ *   through `anyIndividual || independentCorners`), `STYLE_LINK_FIELDS`, geometry, layout, text,
+ *   outlines, visibility, `clipsContent`, `boundVariables`, `variableModes`, component property
+ *   fields, and `pluginData`
  */
-const DESCENDANT_INSTANCE_NEUTRAL_FIELDS: ReadonlySet<string> = new Set([
+const DESCENDANT_INSTANCE_NEUTRAL_FIELDS: ReadonlySet<keyof SceneNode> = new Set<keyof SceneNode>([
   'name',
+  'fills',
   'opacity',
   'blendMode',
   'locked',
   'expanded',
   'exportSettings',
-  ...CORNER_FIELDS,
+  'cornerRadius',
+  'cornerSmoothing',
   'layoutGrids',
-  // `textStyleId` changes font metrics and text layout, which affects `derivedSymbolData`.
-  ...STYLE_LINK_FIELDS.filter((field) => field !== 'textStyleId'),
   'symbolDescription'
 ])
 
@@ -66,7 +69,7 @@ export function findBeforeAncestor(
   const before = baseline.before.get(id)
   if (!before) return undefined
   const seen = new Set<string>()
-  for (let current: SceneNode | undefined = before; current && !seen.has(current.id); ) {
+  for (let current: SceneNode | undefined = before; current && !seen.has(current.id);) {
     seen.add(current.id)
     if (predicate(current)) return current
     if (current.type === 'CANVAS') return undefined
@@ -86,41 +89,114 @@ export function enclosingComponent(graph: SceneGraph, id: string): SceneNode | u
  * The component definition `id` sits in now, plus the one it sat in before edits (e.g. when a
  * layer was reparented out of a component).
  */
-export function enclosingComponents(
+function enclosingComponents(
   graph: SceneGraph,
   baseline: ArchiveBaseline | undefined,
   id: string
 ): SceneNode[] {
   const current = enclosingComponent(graph, id)
   const prior = findBeforeAncestor(graph, baseline, id, (node) => node.type === 'COMPONENT')
-  const priorLive = prior ? (graph.getNode(prior.id) ?? prior) : undefined
-  if (!current) return priorLive ? [priorLive] : []
-  if (!priorLive || priorLive.id === current.id) return [current]
-  return [current, priorLive]
+  return uniqBy(
+    compact([current, prior ? (graph.getNode(prior.id) ?? prior) : undefined]),
+    (node) => node.id
+  )
+}
+
+function componentSetOf(
+  graph: SceneGraph,
+  baseline: ArchiveBaseline | undefined,
+  node: SceneNode | undefined
+): string | undefined {
+  if (!node) return undefined
+  if (node.type === 'COMPONENT_SET') return node.id
+  if (
+    node.type === 'COMPONENT' &&
+    node.parentId &&
+    node.componentPropertyDefinitions.some((definition) => definition.type !== 'VARIANT')
+  ) {
+    const parent = graph.getNode(node.parentId) ?? baseline?.before.get(node.parentId)
+    if (parent?.type === 'COMPONENT_SET') return parent.id
+  }
+  return undefined
+}
+
+/** Component sets whose variants must be rewritten or rechecked because `id` changed. */
+export function affectedComponentSets(
+  graph: SceneGraph,
+  baseline: ArchiveBaseline | undefined,
+  id: string
+): string[] {
+  return uniq(
+    compact([
+      componentSetOf(graph, baseline, graph.getNode(id)),
+      componentSetOf(graph, baseline, baseline?.before.get(id))
+    ])
+  )
 }
 
 /**
- * Whether `node` is a nested instance, sits inside one, or sits inside a component slot.
- * Nested-instance overrides serialize their values into enclosing instances' `symbolOverrides`,
- * so editing even an already-overridden visual field on or inside one must propagate.
+ * Every component definition `id` can affect: its current and pre-edit enclosing components, plus
+ * every variant component of a `COMPONENT_SET` when `id` is that set or a variant defining set
+ * properties.
  */
-function inSlotOrNestedInstance(graph: SceneGraph, node: SceneNode): boolean {
+export function affectedComponents(
+  graph: SceneGraph,
+  baseline: ArchiveBaseline | undefined,
+  id: string
+): SceneNode[] {
+  const byId = new Map<string, SceneNode>()
+  for (const component of enclosingComponents(graph, baseline, id))
+    byId.set(component.id, component)
+  for (const setId of affectedComponentSets(graph, baseline, id)) {
+    for (const child of graph.getChildren(setId)) {
+      if (child.type === 'COMPONENT') byId.set(child.id, child)
+    }
+    for (const childId of baseline?.before.get(setId)?.childIds ?? []) {
+      const child = graph.getNode(childId) ?? baseline?.before.get(childId)
+      if (child?.type === 'COMPONENT') byId.set(child.id, child)
+    }
+  }
+  return [...byId.values()]
+}
+
+/**
+ * Whether `node` is a nested instance or generated frame, sits inside one, or sits inside a
+ * component slot. Nested-instance overrides serialize their values into enclosing instances'
+ * `symbolOverrides`, and generated frames bundle sublayers onto one record, so edits in those
+ * subtrees must always propagate to instances.
+ */
+function inProtectedComponentSubtree(graph: SceneGraph, node: SceneNode): boolean {
   const found = graph.closest(
     node.id,
     (current) =>
       current.type === 'INSTANCE' ||
+      isGeneratedFrame(current) ||
       slotPropertyId(current) !== undefined ||
       current.type === 'COMPONENT' ||
       current.type === 'CANVAS'
   )
-  return found !== undefined && (found.type === 'INSTANCE' || slotPropertyId(found) !== undefined)
+  return (
+    found !== undefined &&
+    (found.type === 'INSTANCE' || isGeneratedFrame(found) || slotPropertyId(found) !== undefined)
+  )
+}
+
+function sourceChangeAffectsInstances(
+  before: SceneNode['source'],
+  after: SceneNode['source'],
+  neutralFields: ReadonlySet<string>
+): boolean {
+  if (xor(before.editedFields, after.editedFields).some((field) => !neutralFields.has(field))) {
+    return true
+  }
+  return !isEqual(omit(before, ['editedFields']), omit(after, ['editedFields']))
 }
 
 /**
- * Whether editing `id` inside a component can alter any instance's saved `.fig` record.
- * Non-structural visual edits on non-root descendants outside slots and nested instances (and
- * metadata-only edits on the component root itself) live solely on that layer's own record, so
- * instances need neither rewrite nor unloaded-page hydration.
+ * Whether editing `id` inside a component or component set can alter any instance's saved `.fig`
+ * record. Non-structural standalone visual edits on non-root descendants outside slots, nested
+ * instances, and generated frames (and metadata-only edits on component / set roots) live solely
+ * on that layer's own record, so instances need neither rewrite nor unloaded-page hydration.
  */
 export function componentEditAffectsInstances(
   graph: SceneGraph,
@@ -132,13 +208,15 @@ export function componentEditAffectsInstances(
   const after = graph.getNode(id)
   if (!before || !after) return true
   if (before.parentId !== after.parentId || !isEqual(before.childIds, after.childIds)) return true
-  if (inSlotOrNestedInstance(graph, after)) return true
+  if (inProtectedComponentSubtree(graph, after)) return true
   const neutralFields =
-    after.type === 'COMPONENT' ? COMPONENT_ROOT_NEUTRAL_FIELDS : DESCENDANT_INSTANCE_NEUTRAL_FIELDS
+    after.type === 'COMPONENT' || after.type === 'COMPONENT_SET'
+      ? COMPONENT_ROOT_NEUTRAL_FIELDS
+      : DESCENDANT_INSTANCE_NEUTRAL_FIELDS
   for (const key of Object.keys(after) as Array<keyof SceneNode>) {
     if (before[key] === after[key]) continue
     if (key === 'source') {
-      if (before.source.id !== after.source.id) return true
+      if (sourceChangeAffectsInstances(before.source, after.source, neutralFields)) return true
       continue
     }
     if (neutralFields.has(key)) continue
@@ -186,7 +264,7 @@ function editedComponents(
   const components = new Set<string>()
   for (const id of changes.touched) {
     if (!componentEditAffectsInstances(graph, baseline, id)) continue
-    for (const component of enclosingComponents(graph, baseline, id)) {
+    for (const component of affectedComponents(graph, baseline, id)) {
       const guid = byNode.get(component.id)
       if (guid) components.add(guid)
     }

@@ -152,15 +152,16 @@ function sameWithoutUnset(a: unknown, b: unknown): boolean {
   return isEqual(a, b)
 }
 
-function sameCollections(
-  saved: CollectionsSnapshot,
-  current: ReadonlyMap<string, VariableCollection>
+function sameMapSnapshot<V>(
+  saved: ReadonlyArray<[string, V]>,
+  current: ReadonlyMap<string, V>,
+  equal: (left: V, right: V) => boolean
 ): boolean {
   if (saved.length !== current.size) return false
   let index = 0
-  for (const [id, collection] of current) {
+  for (const [id, value] of current) {
     const entry = saved[index++]
-    if (entry[0] !== id || !sameWithoutUnset(entry[1], collection)) return false
+    if (entry[0] !== id || !equal(entry[1], value)) return false
   }
   return true
 }
@@ -169,13 +170,7 @@ function sameSettings(saved: SettingsSnapshot, graph: SceneGraph): boolean {
   if (saved.colorSpace !== graph.documentColorSpace || saved.kind !== graph.documentKind) {
     return false
   }
-  if (saved.libraries.length !== graph.enabledLibraries.size) return false
-  let index = 0
-  for (const [id, binding] of graph.enabledLibraries) {
-    const entry = saved.libraries[index++]
-    if (entry[0] !== id || !isEqual(entry[1], binding)) return false
-  }
-  return true
+  return sameMapSnapshot(saved.libraries, graph.enabledLibraries, isEqual)
 }
 
 export function archiveChanges(graph: SceneGraph): ArchiveChangeSummary | undefined {
@@ -189,7 +184,11 @@ export function archiveChanges(graph: SceneGraph): ArchiveChangeSummary | undefi
     touched: entry.touched,
     resourceIds: entry.resourceIds,
     changedVariables,
-    collectionsChanged: !sameCollections(entry.collections, graph.variableCollections),
+    collectionsChanged: !sameMapSnapshot(
+      entry.collections,
+      graph.variableCollections,
+      sameWithoutUnset
+    ),
     documentChanged: !sameSettings(entry.settings, graph)
   }
 }

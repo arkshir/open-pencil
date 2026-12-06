@@ -99,30 +99,13 @@ function copyGuid(
   return guid
 }
 
-function variantSavedCopies(graph: SceneGraph, node: SceneNode): SavedCopy[] {
-  if (node.type !== 'COMPONENT' || !variantSet(graph, node)) return []
-  const saved = effectiveFigmaRawNodeFields(node).componentPropDefs
-  return Array.isArray(saved) ? (saved as SavedCopy[]) : []
-}
-
-/**
- * The GUIDs variants keep for the copies their file saved, which a save writes again, so the
- * counter that mints new GUIDs must start past them.
- */
-export function savedPropertyCopyIds(graph: SceneGraph): string[] {
-  const ids: string[] = []
-  for (const node of graph.getAllNodes()) {
-    for (const copy of variantSavedCopies(graph, node)) {
-      if (copy.id && copy.parentPropDefId) ids.push(guidToString(copy.id))
-    }
-  }
-  return ids
-}
-
 /** The highest local ID in sessions 0–1 among one variant's saved property copy GUIDs, or -1. */
 export function variantSavedCopyMaxLocalId(graph: SceneGraph, node: SceneNode): number {
+  if (node.type !== 'COMPONENT' || !variantSet(graph, node)) return -1
+  const saved = effectiveFigmaRawNodeFields(node).componentPropDefs
+  if (!Array.isArray(saved)) return -1
   let max = -1
-  for (const copy of variantSavedCopies(graph, node)) {
+  for (const copy of saved as SavedCopy[]) {
     if (
       copy.id &&
       copy.parentPropDefId &&
