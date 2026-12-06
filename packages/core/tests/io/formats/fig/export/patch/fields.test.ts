@@ -1,5 +1,6 @@
 import { beforeAll, expect, setDefaultTimeout, test } from 'bun:test'
 
+import { layerNamed } from '#core-tests/helpers/fig/patch'
 import { sortBy, uniq } from 'es-toolkit/array'
 import { isEqual } from 'es-toolkit/predicate'
 
@@ -7,11 +8,19 @@ import { createEditor } from '@open-pencil/core'
 import { exportFigFile, parseFigFile } from '@open-pencil/core/io/formats/fig'
 import { parseFigBuffer } from '@open-pencil/fig'
 import { symbolOverridesOf } from '@open-pencil/fig/instance-overrides'
+import { FigBlobTable } from '@open-pencil/fig/node-change'
 import { initCodec, type NodeChange } from '@open-pencil/kiwi/fig/codec'
-import { guidToString } from '@open-pencil/kiwi/fig/guid'
-import type { SceneGraph } from '@open-pencil/scene-graph'
+import { guidToString, stringToGuid } from '@open-pencil/kiwi/fig/guid'
+import { SceneGraph } from '@open-pencil/scene-graph'
 import { expectDefined } from '@open-pencil/test-support/assert'
 import { readFixtureArrayBuffer } from '@open-pencil/test-support/paths'
+
+import { createRecordOwners } from '#core/io/formats/fig/export/guid-index'
+import { narrowToChangedFields } from '#core/io/formats/fig/export/patch/fields'
+import { withFigExportRuntime } from '#core/io/formats/fig/export/runtime'
+import { prepareFigExport } from '#core/io/formats/fig/export/setup'
+import { figArchive } from '#core/kiwi/fig/session/archive/access'
+import { archiveBaseline } from '#core/kiwi/fig/session/archive/changes'
 
 setDefaultTimeout(120_000)
 
@@ -137,4 +146,56 @@ test('layers using an edited variable, through an alias too, save the color it r
   expect(vector.fillPaints?.[0]?.color).toEqual({ r: 1, g: 0, b: 0, a: 1 })
   const fields = uniq([...changes(saved, after).values()].flat())
   expect(fields.toSorted()).toEqual(['fillPaints', 'variableDataValues'])
+})
+
+test('baseline narrowing keeps an archived instance in instanceIndex after delete and undo', async () => {
+  const source = new SceneGraph()
+  const page = source.getPages()[0]
+  const component = source.createNode('COMPONENT', page.id, { name: 'Card', width: 80, height: 40 })
+  expectDefined(source.createInstance(component.id, page.id, { name: 'Card inst' }))
+  const initial = await exportFigFile(source)
+
+  const graph = await parseFigFile(initial.slice().buffer, { populate: 'first-page' })
+  const card = layerNamed(graph, 'Card')
+  const instance = layerNamed(graph, 'Card inst')
+
+  const editor = createEditor({ graph })
+  editor.select([instance.id])
+  editor.deleteSelected()
+  editor.undo.undo()
+
+  const baseline = expectDefined(archiveBaseline(graph))
+  expect(baseline.before.has(instance.id)).toBe(true)
+  expect(baseline.created.has(instance.id)).toBe(true)
+
+  const archive = expectDefined(figArchive(graph))
+  const info = expectDefined(await archive.info())
+  const instanceGuid = instance.source.id || instance.id
+  const owners = createRecordOwners(new Map([[instanceGuid, instance.id]]))
+  let archivedInstances: Set<string> | undefined
+
+  await withFigExportRuntime(graph, undefined, async (runtime) => {
+    const blobs = new FigBlobTable()
+    const liveSetup = await prepareFigExport(graph, runtime, {
+      nextLocalId: info.nextLocalId,
+      blobs,
+      recordOwners: owners,
+      archiveRecordIds: info.recordIds
+    })
+    await narrowToChangedFields({
+      source: graph,
+      runtime,
+      info,
+      owners,
+      written: [{ guid: stringToGuid(instanceGuid), type: 'INSTANCE', name: instance.name }],
+      blobs,
+      liveSetup,
+      write: (archived) => {
+        archivedInstances = archived.instanceIndex.get(card.id)
+        return []
+      }
+    })
+  })
+
+  expect(archivedInstances?.has(instance.id)).toBe(true)
 })

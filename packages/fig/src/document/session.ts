@@ -201,7 +201,9 @@ export function createFigDocumentSession(
         resources: archive.reader.resources,
         slotContent: archive.reader.slotContent,
         blobs: archive.blobs,
-        imageHashes: archive.images.map(([hash]) => hash)
+        imageHashes: archive.images.map(([hash]) => hash),
+        thumbnailPNG: archive.thumbnailPNG,
+        metaJSON: archive.metaJSON
       })
       return recordInfo
     },
@@ -226,6 +228,10 @@ export function createFigDocumentSession(
           loaded.add(id)
         })
       )
+    },
+    /** Whether every page in the archive, including internal canvases, has been loaded. */
+    allPagesLoaded(): boolean {
+      return archive.reader.pages.every((page) => loaded.has(page.id))
     },
     get loadedPageIds(): ReadonlySet<string> {
       return new Set(loaded)

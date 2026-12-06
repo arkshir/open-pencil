@@ -1,5 +1,6 @@
 import { SceneGraph } from '@open-pencil/scene-graph'
 import type { DocumentKind, EnabledLibraryBinding, SceneNode } from '@open-pencil/scene-graph'
+import { createDefaultNode } from '@open-pencil/scene-graph/node-defaults'
 
 import type { PortableSceneGraphData } from '#core/kiwi/fig/parse/portable-data'
 
@@ -81,13 +82,11 @@ export function cloneSceneGraphForFigExport(graph: SceneGraph): SceneGraph {
 function normalizeImportedNode(
   node: Omit<SceneNode, 'componentScale'> & { componentScale?: number }
 ): SceneNode {
-  return {
+  return createDefaultNode(() => node.id, node.type, {
     ...node,
-    guides: Array.isArray(node.guides) ? node.guides : [],
-    variableBindingScales: { ...node.variableBindingScales },
-    variableAssignmentScales: { ...node.variableAssignmentScales },
+    guides: Array.isArray(node.guides) ? node.guides : undefined,
     componentScale: node.componentScale ?? 1
-  }
+  })
 }
 
 export function deserializeSceneGraph(data: SerializedSceneGraph): SceneGraph {

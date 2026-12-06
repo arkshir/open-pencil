@@ -11,6 +11,7 @@ import { applyEnclosingAssignments } from './assignments'
 import { keepOverrides, restoreOverrides, type OverrideScope } from './kept-overrides'
 import { ownsSelfFillField } from './main-component'
 import {
+  deleteDescendantOverrides,
   hasInstanceOverride,
   overriddenAssignmentId,
   overriddenBindingField,
@@ -147,7 +148,7 @@ function forgetOverrides(swap: Swap, node: SceneNode): void {
   for (const owner of swap.owners) {
     if (owner.instanceOverrides.descendants.has(node.id)) {
       changeOwner(swap, owner)
-      owner.instanceOverrides.descendants.delete(node.id)
+      deleteDescendantOverrides(owner.instanceOverrides, node.id)
     }
   }
   for (const child of swap.graph.getChildren(node.id)) {

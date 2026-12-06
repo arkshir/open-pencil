@@ -17,6 +17,7 @@ import { effectiveFigmaRawNodeFields } from '../source-metadata'
 import { computeExportTransform, mapToFigmaType } from './basics'
 import type { FigBlobTable } from './blobs'
 import { buildNodeDerivedTextData } from './derived-text/build'
+import { withExportCache, type SceneNodeExportCache } from './export/context'
 import { fillsOwnSizingAxis } from './export/fill-sizing'
 import {
   buildComponentPropIndex,
@@ -476,6 +477,8 @@ export interface SceneNodeToKiwiOptions {
   recordOwners?: ReadonlyMap<string, string>
   orderKeys?: ReadonlyMap<string, string>
   writeChildren?: boolean
+  /** Shared lazy caches (style maps, resolved bindings) reused across calls in one export. */
+  exportCache?: SceneNodeExportCache
 }
 
 export function sceneNodeToKiwi(
@@ -502,38 +505,43 @@ export function sceneNodeToKiwi(
     pluginDataOverrides,
     recordOwners,
     orderKeys,
-    writeChildren
-  } = options
-  return sceneNodeToKiwiWithContext(node, parentGuid, childIndex, localIdCounter, {
-    graph,
-    blobs,
-    nodeIdToGuid,
-    assignedGuidValues,
-    fontDigestMap,
-    varIdToGuid,
-    modeIdToGuid,
-    componentPropertyDefinitionsById,
-    propertyIdToGuid,
-    propertyCopyGuids,
-    slotContentRecords,
-    keyframeRecords,
-    pluginDataOverrides,
-    recordOwners,
-    orderKeys,
     writeChildren,
-    fractionalPosition,
-    mapToFigmaType,
-    fillToKiwiPaint,
-    safeColor,
-    computeExportTransform,
-    serializeCornerRadii,
-    serializeTextProps: (textNode, nc, textGraph, digests, textBlobs) =>
-      serializeTextProps(textNode, nc, textGraph, digests, textBlobs, runtime),
-    serializeLayoutProps: (layoutNode, nc) => serializeLayoutProps(layoutNode, nc, graph),
-    serializeGeometry,
-    serializeVariableBindings,
-    sceneNodeToKiwi: sceneNodeToKiwiWithContext
-  })
+    exportCache
+  } = options
+  return withExportCache(
+    {
+      graph,
+      blobs,
+      nodeIdToGuid,
+      assignedGuidValues,
+      fontDigestMap,
+      varIdToGuid,
+      modeIdToGuid,
+      componentPropertyDefinitionsById,
+      propertyIdToGuid,
+      propertyCopyGuids,
+      slotContentRecords,
+      keyframeRecords,
+      pluginDataOverrides,
+      recordOwners,
+      orderKeys,
+      writeChildren,
+      fractionalPosition,
+      mapToFigmaType,
+      fillToKiwiPaint,
+      safeColor,
+      computeExportTransform,
+      serializeCornerRadii,
+      serializeTextProps: (textNode, nc, textGraph, digests, textBlobs) =>
+        serializeTextProps(textNode, nc, textGraph, digests, textBlobs, runtime),
+      serializeLayoutProps: (layoutNode, nc) => serializeLayoutProps(layoutNode, nc, graph),
+      serializeGeometry,
+      serializeVariableBindings,
+      sceneNodeToKiwi: sceneNodeToKiwiWithContext
+    },
+    exportCache,
+    (context) => sceneNodeToKiwiWithContext(node, parentGuid, childIndex, localIdCounter, context)
+  )
 }
 
 const IDENTITY_TRANSFORM = { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 }

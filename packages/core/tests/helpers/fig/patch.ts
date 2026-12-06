@@ -62,6 +62,30 @@ export function layerNamed(graph: SceneGraph, name: string): SceneNode {
   return layer
 }
 
+/** A document whose `Library` page holds a `Buttons` component set with one `Size=Md` variant. */
+export function buttonSetFixture() {
+  const graph = new SceneGraph()
+  const library = graph.getPages()[0]
+  library.name = 'Library'
+  const set = graph.createNode('COMPONENT_SET', library.id, {
+    name: 'Buttons',
+    width: 240,
+    height: 120
+  })
+  const variant = graph.createNode('COMPONENT', set.id, {
+    name: 'Size=Md',
+    width: 120,
+    height: 48
+  })
+  graph.createNode('RECTANGLE', variant.id, {
+    name: 'Bg',
+    width: 120,
+    height: 48,
+    fills: [{ type: 'SOLID', color: { r: 0.2, g: 0.5, b: 1, a: 1 }, opacity: 1, visible: true }]
+  })
+  return { graph, library, set, variant }
+}
+
 export interface LayerShape {
   name: string
   type: string

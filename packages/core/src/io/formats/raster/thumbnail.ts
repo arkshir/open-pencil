@@ -52,21 +52,7 @@ export function thumbnailFrame(
 
   const scale = Math.min(width / contentW, height / contentH)
   if (fit === 'letterbox') {
-    const centerX = (bounds.minX + bounds.maxX) / 2
-    const centerY = (bounds.minY + bounds.maxY) / 2
-    const halfW = width / scale / 2
-    const halfH = height / scale / 2
-    return {
-      bounds: {
-        minX: centerX - halfW,
-        minY: centerY - halfH,
-        maxX: centerX + halfW,
-        maxY: centerY + halfH
-      },
-      scale,
-      width,
-      height
-    }
+    return letterboxFrame(bounds, width, height, scale)
   }
 
   return {
@@ -74,6 +60,29 @@ export function thumbnailFrame(
     scale,
     width: Math.max(1, Math.round(contentW * scale)),
     height: Math.max(1, Math.round(contentH * scale))
+  }
+}
+
+function letterboxFrame(
+  bounds: VisualBounds,
+  width: number,
+  height: number,
+  scale: number
+): ThumbnailFrame {
+  const centerX = (bounds.minX + bounds.maxX) / 2
+  const centerY = (bounds.minY + bounds.maxY) / 2
+  const halfW = width / scale / 2
+  const halfH = height / scale / 2
+  return {
+    bounds: {
+      minX: centerX - halfW,
+      minY: centerY - halfH,
+      maxX: centerX + halfW,
+      maxY: centerY + halfH
+    },
+    scale,
+    width,
+    height
   }
 }
 
@@ -94,11 +103,12 @@ export function coverFrame(
   const bounds = page ? computeContentBounds(graph, page.childIds) : null
   if (!bounds) return null
   const contentW = bounds.maxX - bounds.minX
-  if (contentW <= 0) return null
+  const contentH = bounds.maxY - bounds.minY
+  if (contentW <= 0 || contentH <= 0) return null
   const sliceH = (contentW * height) / width
   // Content no taller than the cover's shape fits whole.
-  if (bounds.maxY - bounds.minY <= sliceH) {
-    return thumbnailFrame(graph, pageId, width, height, 'letterbox')
+  if (contentH <= sliceH) {
+    return letterboxFrame(bounds, width, height, Math.min(width / contentW, height / contentH))
   }
   return {
     bounds: { ...bounds, maxY: bounds.minY + sliceH },
@@ -137,6 +147,18 @@ export function renderThumbnail(
   return renderer.withoutTextEdit(() =>
     drawThumbnail(ck, renderer, graph, pageId, width, height, fit, nodeIds)
   )
+}
+
+/** Draws an already-framed thumbnail without recomputing content bounds. */
+export function renderThumbnailFrame(
+  ck: CanvasKit,
+  renderer: SkiaRenderer,
+  graph: SceneGraph,
+  pageId: string,
+  frame: ThumbnailFrame,
+  nodeIds?: readonly string[]
+): Uint8Array<ArrayBuffer> | null {
+  return renderer.withoutTextEdit(() => drawFrame(ck, renderer, graph, pageId, frame, nodeIds))
 }
 
 function drawThumbnail(

@@ -7,8 +7,15 @@ import type { KiwiNodeChange, SceneNodeToKiwiContext } from './context'
 export function serializeText(
   context: SceneNodeToKiwiContext,
   node: SceneNode,
-  nc: KiwiNodeChange
+  nc: KiwiNodeChange,
+  includeFontDigest = true
 ): void {
-  context.serializeTextProps(node, nc, context.graph, context.fontDigestMap, context.blobs)
+  context.serializeTextProps(
+    node,
+    nc,
+    context.graph,
+    includeFontDigest ? context.fontDigestMap : undefined,
+    context.blobs
+  )
   if (nc.textData) applyTextRunReferences(context, node, nc.textData)
 }

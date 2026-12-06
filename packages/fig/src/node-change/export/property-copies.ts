@@ -6,7 +6,11 @@ import type { GUID } from '@open-pencil/kiwi/fig'
 import { guidToString } from '@open-pencil/kiwi/fig/guid'
 import type { ComponentPropertyDefinition, SceneGraph, SceneNode } from '@open-pencil/scene-graph'
 
-import { getOrCreatePropertyGuid, type SceneNodeToKiwiContext } from './context'
+import {
+  getOrCreatePropertyGuid,
+  MAX_FIGMA_GUID_PART,
+  type SceneNodeToKiwiContext
+} from './context'
 
 /**
  * Figma reads a set's boolean, text, instance swap, and slot properties through each variant's
@@ -95,19 +99,24 @@ function copyGuid(
   return guid
 }
 
-/**
- * The GUIDs variants keep for the copies their file saved, which a save writes again, so the
- * counter that mints new GUIDs must start past them.
- */
-export function savedPropertyCopyIds(graph: SceneGraph): string[] {
-  const ids: string[] = []
-  for (const node of graph.getAllNodes()) {
-    if (!variantSet(graph, node)) continue
-    const saved = effectiveFigmaRawNodeFields(node).componentPropDefs
-    for (const copy of Array.isArray(saved) ? (saved as SavedCopy[]) : [])
-      if (copy.id && copy.parentPropDefId) ids.push(guidToString(copy.id))
+/** The highest local ID in sessions 0–1 among one variant's saved property copy GUIDs, or -1. */
+export function variantSavedCopyMaxLocalId(graph: SceneGraph, node: SceneNode): number {
+  if (node.type !== 'COMPONENT' || !variantSet(graph, node)) return -1
+  const saved = effectiveFigmaRawNodeFields(node).componentPropDefs
+  if (!Array.isArray(saved)) return -1
+  let max = -1
+  for (const copy of saved as SavedCopy[]) {
+    if (
+      copy.id &&
+      copy.parentPropDefId &&
+      copy.id.sessionID <= 1 &&
+      copy.id.localID <= MAX_FIGMA_GUID_PART &&
+      copy.id.localID > max
+    ) {
+      max = copy.id.localID
+    }
   }
-  return ids
+  return max
 }
 
 /** A variant's copies of its set's properties, as its `componentPropDefs`; none elsewhere. */

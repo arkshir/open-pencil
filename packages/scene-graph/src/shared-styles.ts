@@ -108,18 +108,15 @@ export function sharedStyleTypeForKind(kind: SharedStyleKind): SharedStyleType {
 
 /** The document's shared style layers, by the source ID layers link them by. */
 export function sharedStyleLayers(graph: SceneGraph): Map<string, SceneNode> {
-  const styles = new Map<string, SceneNode>()
-  for (const node of graph.getAllNodes())
-    if (node.sharedStyleType !== null && node.source.id) styles.set(node.source.id, node)
-  return styles
+  return new Map(graph.sharedStyleIndex.allStyleNodes())
 }
 
 export function getSharedStyles(graph: SceneGraph, kind: SharedStyleKind): SharedStyle[] {
   const type = sharedStyleTypeForKind(kind)
   const styles: SharedStyle[] = []
-  for (const node of graph.getAllNodes()) {
-    if (node.sharedStyleType !== type || !node.source.id) continue
-    styles.push({ id: node.source.id, nodeId: node.id, name: node.name, type })
+  for (const [id, node] of graph.sharedStyleIndex.allStyleNodes()) {
+    if (node.sharedStyleType !== type) continue
+    styles.push({ id, nodeId: node.id, name: node.name, type })
   }
   return styles.sort((left, right) => left.name.localeCompare(right.name))
 }

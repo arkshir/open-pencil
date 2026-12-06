@@ -32,8 +32,8 @@ describe('instance override state', () => {
 
   test('round-trips explicit undefined values through JSON', () => {
     const state = createInstanceOverrideState()
-    state.self.set('opacity', undefined)
-    state.descendants.set('child', new Map([['visible', undefined]]))
+    state.self = new Map([['opacity', undefined]])
+    state.descendants = new Map([['child', new Map([['visible', undefined]])]])
     // eslint-disable-next-line unicorn/prefer-structured-clone -- exercise the JSON boundary
     const serialized: unknown = JSON.parse(JSON.stringify(serializeInstanceOverrideState(state)))
     const restored = deserializeInstanceOverrideState(serialized)

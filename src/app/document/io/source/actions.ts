@@ -4,6 +4,7 @@ import type { Editor, EditorState } from '@open-pencil/core'
 import {
   exportFigFile,
   exportFigFileStream,
+  figThumbnailPageId,
   madeDuplicateResourcesLocal
 } from '@open-pencil/core/io/formats/fig'
 
@@ -46,6 +47,9 @@ type DocumentSourceOptions = DocumentSourceAccess & {
   getRenderer: () => Editor['renderer']
 }
 
+/** Yield a macrotask after a save completes before drawing the Home cover cache. */
+const RECENT_COVER_RECACHE_DELAY_MS = 0
+
 export function createDocumentSourceActions({
   editor,
   state,
@@ -83,12 +87,16 @@ export function createDocumentSourceActions({
     return saved
   }
 
+  function thumbnailPageId(): string | undefined {
+    return figThumbnailPageId(editor.graph.getPages()) ?? state.currentPageId
+  }
+
   function figExportOptions() {
     const renderer = getRenderer()
     return {
       ck: renderer?.ck,
       renderer: renderer ?? undefined,
-      pageId: state.currentPageId,
+      pageId: thumbnailPageId(),
       documentName: state.documentName
     }
   }
@@ -101,6 +109,8 @@ export function createDocumentSourceActions({
     const withoutComments = storageKeepsComments(getStorageBinding()?.providerId)
     return exportFigFileStream(editor.graph, { ...figExportOptions(), withoutComments })
   }
+
+  let coverCacheTimer: ReturnType<typeof setTimeout> | null = null
 
   /**
    * A write changes the file's time, which keys its Home preview, so the sharp cover is drawn
@@ -117,9 +127,17 @@ export function createDocumentSourceActions({
     })
   }
 
+  function scheduleRecacheRecentCover(version: number) {
+    if (coverCacheTimer !== null) clearTimeout(coverCacheTimer)
+    coverCacheTimer = setTimeout(() => {
+      coverCacheTimer = null
+      recacheRecentCover(version)
+    }, RECENT_COVER_RECACHE_DELAY_MS)
+  }
+
   function buildRecoveryFigFile() {
     return exportFigFile(editor.graph, {
-      pageId: state.currentPageId,
+      pageId: thumbnailPageId(),
       documentName: state.documentName
     })
   }
@@ -162,7 +180,7 @@ export function createDocumentSourceActions({
       void startWatchingFile()
     },
     onWriteSuccess: (version) => {
-      recacheRecentCover(version)
+      scheduleRecacheRecentCover(version)
       return recovery.markProtectedVersion(version)
     },
     onDownloadSuccess: (version) => recovery.markProtectedVersion(version)
@@ -366,6 +384,10 @@ export function createDocumentSourceActions({
   }
 
   function disposeDocumentIO() {
+    if (coverCacheTimer !== null) {
+      clearTimeout(coverCacheTimer)
+      coverCacheTimer = null
+    }
     changes.dispose()
     stopWatchingFile()
     autosave.disposeAutosave()

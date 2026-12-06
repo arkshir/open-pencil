@@ -132,6 +132,8 @@ const COLLECTION_FIELDS = [
   'connectorControlPoints',
   'gridTemplateColumns',
   'gridTemplateRows',
+  'keyframeTracks',
+  'motionPresets',
   'componentPropertyDefinitions',
   'componentPropertyReferences',
   'componentPropertyAssignments',
@@ -291,13 +293,13 @@ export function createDefaultNode(
     shapeWithTextType: 'SQUARE',
     slide: null,
     animation: null,
-    keyframeTracks: {},
+    keyframeTracks: sharedRecord(overrides.keyframeTracks),
     timeline: null,
-    motionPresets: [],
+    motionPresets: sharedList(overrides.motionPresets),
     shapeUserHeight: 0,
     shapeTruncates: false,
     componentId: null,
-    instanceOverrides: overrides.instanceOverrides ?? createInstanceOverrideState(),
+    instanceOverrides: createInstanceOverrideState(overrides.instanceOverrides),
     componentPropertyDefinitions: sharedList(overrides.componentPropertyDefinitions),
     componentPropertyReferences: sharedList(overrides.componentPropertyReferences),
     componentPropertyAssignments: sharedRecord(overrides.componentPropertyAssignments),
@@ -340,6 +342,7 @@ export function createDefaultNode(
   // The caller's own empties would otherwise come back with `overrides`.
   for (const field of COLLECTION_FIELDS) Reflect.set(node, field, defaults[field])
   node.source = defaults.source
+  node.instanceOverrides = defaults.instanceOverrides
   return node
 }
 

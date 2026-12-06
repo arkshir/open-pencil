@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test, vi } from 'bun:test'
 
-import { exportFigFile, parseFigFile } from '@open-pencil/core/io/formats/fig'
+import { exportFigFile, isFigPagePending, parseFigFile } from '@open-pencil/core/io/formats/fig'
 import { initCodec } from '@open-pencil/kiwi/fig/codec'
 import { SceneGraph } from '@open-pencil/scene-graph'
 import { createDeferred } from '@open-pencil/std/async'
+import { expectDefined } from '@open-pencil/test-support/assert'
 import { asDouble } from '@open-pencil/test-support/doubles'
+import { readArchiveMeta } from '@open-pencil/test-support/fig/meta'
 import { libraryResourcesPastedTwice } from '@open-pencil/test-support/library'
 
 import * as saveTargets from '@/app/document/io/save/targets'
@@ -173,5 +175,57 @@ describe('a save to storage that fails', () => {
     }
     expect(store.state.documentName).toBe('Checkout')
     expect(store.getStorageBinding()).toBeNull()
+  })
+})
+
+describe('saving a document with an unloaded Cover page', () => {
+  test('keeps the Cover thumbnail without overwriting it with the active page', async () => {
+    await initCodec()
+    const source = new SceneGraph()
+    const work = source.getPages()[0]
+    work.name = 'Work'
+    source.createNode('RECTANGLE', work.id, {
+      name: 'Work item',
+      x: 10,
+      y: 10,
+      width: 100,
+      height: 100
+    })
+    const cover = source.addPage('Cover')
+    source.createNode('FRAME', cover.id, {
+      name: 'Cover art',
+      x: 50,
+      y: 60,
+      width: 800,
+      height: 400
+    })
+    const originalBytes = await exportFigFile(source, {
+      renderHeadlessThumbnail: true,
+      documentName: 'Deck'
+    })
+    const original = readArchiveMeta(originalBytes)
+
+    const reopened = await parseFigFile(originalBytes.slice().buffer, { populate: 'first-page' })
+    const coverPage = expectDefined(reopened.getPages().find((page) => page.name === 'Cover'))
+    expect(isFigPagePending(reopened, coverPage.id)).toBe(true)
+
+    const savedBytes = createDeferred<Uint8Array>()
+    store = createEditorStore(reopened)
+    store.setDocumentSource('deck.fig', 'fig')
+    store.setKeptDocumentSource({
+      keep: async (file) => {
+        savedBytes.resolve(new Uint8Array(await file.arrayBuffer()))
+      }
+    })
+    const workItem = expectDefined(
+      [...store.graph.nodes.values()].find((node) => node.name === 'Work item')
+    )
+    store.graph.updateNode(workItem.id, { name: 'Work item edited' })
+
+    expect(await store.saveFigFile()).toBe(true)
+    expect(isFigPagePending(store.graph, coverPage.id)).toBe(true)
+    const saved = readArchiveMeta(await savedBytes.promise)
+    expect(saved.meta.client_meta).toEqual(original.meta.client_meta)
+    expect(saved.thumbnailPNG).toEqual(original.thumbnailPNG)
   })
 })

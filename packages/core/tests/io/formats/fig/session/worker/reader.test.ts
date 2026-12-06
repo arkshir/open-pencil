@@ -4,6 +4,13 @@ import { exportFigFile } from '@open-pencil/core/io/formats/fig'
 import { initCodec } from '@open-pencil/kiwi/fig/codec'
 import { SceneGraph } from '@open-pencil/scene-graph'
 
+import { parseFigFileViaWorker } from '#core/io/formats/fig/read'
+import { deserializeSceneGraph } from '#core/kiwi/fig/parse/transfer'
+import {
+  createFigPopulationWorker,
+  releaseFigPopulationWorker
+} from '#core/kiwi/fig/population/client'
+import { hasPendingReaderPages } from '#core/kiwi/fig/session/document-state'
 import type { FigSessionResponse } from '#core/kiwi/fig/session/protocol'
 
 test.each(['first-page', 'none'] as const)(
@@ -52,7 +59,6 @@ test.each(['first-page', 'none'] as const)(
       expect((await next('page-manifest')).type).toBe('page-manifest')
       const opened = await next('graph')
       if (opened.type !== 'graph' || !opened.graph) throw new Error('Missing worker graph')
-      const { deserializeSceneGraph } = await import('#core/kiwi/fig/parse/transfer')
       const received = deserializeSceneGraph(opened.graph)
       expect(received.getChildren(received.getPages()[0].id)).toHaveLength(
         populate === 'none' ? 0 : 1
@@ -91,3 +97,44 @@ test.each(['first-page', 'none'] as const)(
   },
   20000
 )
+
+test('worker retires its session once every page is loaded while keeping archive saves working', async () => {
+  await initCodec()
+  const source = new SceneGraph()
+  source.createNode('TEXT', source.getPages()[0].id, { text: 'First' })
+  source.createNode('TEXT', source.addPage('Second').id, { text: 'Second' })
+  const bytes = await exportFigFile(source)
+
+  const graph = await parseFigFileViaWorker(bytes.slice().buffer, { populate: 'first-page' })
+  try {
+    expect(hasPendingReaderPages(graph)).toBe(true)
+    const worker = createFigPopulationWorker(graph)
+    if (!worker) throw new Error('Expected population worker')
+    // Populate every remaining page (including internal-only canvas if present).
+    for (const page of graph.getPages(true)) {
+      await worker.populate(page.id)
+    }
+    expect(hasPendingReaderPages(graph)).toBe(false)
+    // Subsequent worker populate calls are retired no-ops (return null), while saves still work.
+    expect(await worker.populate(graph.getPages()[1].id)).toBeNull()
+    expect(await exportFigFile(graph)).toEqual(bytes)
+  } finally {
+    releaseFigPopulationWorker(graph)
+  }
+}, 20000)
+
+test('session worker retires on open when first-page already loads the whole archive', async () => {
+  await initCodec()
+  const source = new SceneGraph()
+  source.createNode('TEXT', source.getPages()[0].id, { text: 'Only page' })
+  const bytes = await exportFigFile(source)
+
+  const graph = await parseFigFileViaWorker(bytes.slice().buffer, { populate: 'first-page' })
+  try {
+    expect(hasPendingReaderPages(graph)).toBe(false)
+    expect(await createFigPopulationWorker(graph)?.populate(graph.getPages()[0].id)).toBeNull()
+    expect(await exportFigFile(graph)).toEqual(bytes)
+  } finally {
+    releaseFigPopulationWorker(graph)
+  }
+}, 20000)

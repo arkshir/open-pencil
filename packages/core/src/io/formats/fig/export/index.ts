@@ -34,6 +34,7 @@ import {
 import { originalFigArchive } from '#core/kiwi/fig/session/original-archive'
 
 import { compressFigCanvas } from './compress'
+import { createRecordOwners } from './guid-index'
 import { archiveImagesNamedForFigma, writePatchedFigFile } from './patch'
 import { withFigExportRuntime } from './runtime'
 import { exportSchema } from './schema'
@@ -79,6 +80,10 @@ function appendInternalResources(context: InternalResourceContext): void {
     context.nodeIdToGuid,
     context.assignedGuidValues
   )
+  const styleRecordOptions = {
+    ...figExportRecordOptions(context),
+    recordOwners: undefined
+  }
   for (let index = 0; index < sharedStyleNodes.length; index++) {
     appendAll(
       nodeChanges,
@@ -89,18 +94,7 @@ function appendInternalResources(context: InternalResourceContext): void {
         context.localIdCounter,
         graph,
         context.blobs,
-        {
-          nodeIdToGuid: context.nodeIdToGuid,
-          fontDigestMap: context.fontDigestMap,
-          varIdToGuid: context.varIdToGuid,
-          assignedGuidValues: context.assignedGuidValues,
-          componentPropertyDefinitionsById: context.componentPropertyDefinitionsById,
-          modeIdToGuid: context.modeIdToGuid,
-          propertyIdToGuid: context.propertyIdToGuid,
-          propertyCopyGuids: context.propertyCopyGuids,
-          pluginDataOverrides: context.pluginDataOverrides,
-          runtime: context.runtime
-        }
+        styleRecordOptions
       )
     )
   }
@@ -156,8 +150,13 @@ export async function exportFigFileStream(
 }
 
 function hasShaderEffects(graph: SceneGraph): boolean {
-  for (const node of graph.nodes.values())
-    if (node.effects.some((effect) => effect.type === 'SHADER' && effect.shader)) return true
+  for (const node of graph.nodes.values()) {
+    if (
+      node.effects.length > 0 &&
+      node.effects.some((effect) => effect.type === 'SHADER' && effect.shader)
+    )
+      return true
+  }
   return false
 }
 
@@ -189,7 +188,7 @@ async function writeFigFile(
     withoutComments: options.withoutComments,
     // Records read from the file keep their GUIDs, slot content among them, and new ones start
     // past every GUID the file holds.
-    recordOwners: checkpoint && figCheckpointRecords(checkpoint),
+    recordOwners: checkpoint && createRecordOwners(figCheckpointRecords(checkpoint)),
     nextLocalId: archived?.nextLocalId,
     unreadVariables: archived?.unreadVariables
   })

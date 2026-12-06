@@ -13,6 +13,7 @@ export {
 export type { SavedVariant } from './document/component/set-variants'
 export { figArchiveMetaSchema, type FigArchiveMetaJSON } from './schema'
 export {
+  figArchiveImagesNamedForFigma,
   figArchiveKind,
   figArchiveMetaJSON,
   parseFigBuffer,
@@ -41,10 +42,13 @@ export {
   figRecordPages,
   patchFigArchive,
   patchFigRecords,
+  preparePatchedFigCanvas,
+  streamPatchedFigArchive,
   type FigArchiveRecordInfo,
   type FigSlotContent,
   type FigUnreadVariable,
   type FigPatchedArchiveInput,
+  type PreparedPatchedFigCanvas,
   entryPathKey,
   type FigEntryListPatch,
   type FigEntryPatch,

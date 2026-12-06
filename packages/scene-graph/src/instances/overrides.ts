@@ -22,8 +22,69 @@ export function overriddenBindingField(field: InstanceOverrideField): string | n
     : null
 }
 
-export function createInstanceOverrideState(): InstanceOverrideState {
-  return { self: new Map(), descendants: new Map() }
+function frozenEmptyMap<K, V>(): Map<K, V> {
+  const empty = new Map<K, V>()
+  Object.defineProperties(empty, {
+    set: {
+      value: () => {
+        throw new TypeError('Cannot mutate shared empty instance override map')
+      }
+    },
+    delete: { value: () => false },
+    clear: { value: () => undefined }
+  })
+  return Object.freeze(empty)
+}
+
+const EMPTY_SELF_OVERRIDES = frozenEmptyMap<InstanceOverrideField, unknown>()
+const EMPTY_DESCENDANT_OVERRIDES = frozenEmptyMap<string, Map<InstanceOverrideField, unknown>>()
+
+function shareEmptySelf(
+  map: Map<InstanceOverrideField, unknown>
+): Map<InstanceOverrideField, unknown> {
+  return map.size > 0 ? map : EMPTY_SELF_OVERRIDES
+}
+
+function shareEmptyDescendants(
+  map: Map<string, Map<InstanceOverrideField, unknown>>
+): Map<string, Map<InstanceOverrideField, unknown>> {
+  return map.size > 0 ? map : EMPTY_DESCENDANT_OVERRIDES
+}
+
+function mutableSelf(state: InstanceOverrideState): Map<InstanceOverrideField, unknown> {
+  if (state.self === EMPTY_SELF_OVERRIDES) state.self = new Map()
+  return state.self
+}
+
+function mutableDescendants(
+  state: InstanceOverrideState
+): Map<string, Map<InstanceOverrideField, unknown>> {
+  if (state.descendants === EMPTY_DESCENDANT_OVERRIDES) state.descendants = new Map()
+  return state.descendants
+}
+
+function isFullOverrideState(
+  given: Partial<InstanceOverrideState>
+): given is InstanceOverrideState {
+  return given.self !== undefined && given.descendants !== undefined
+}
+
+/**
+ * Build an `InstanceOverrideState` whose empty maps reuse the shared frozen empty singletons,
+ * so layers without overrides allocate no `Map` instances of their own (including after `structuredClone`).
+ */
+export function createInstanceOverrideState(
+  given?: Partial<InstanceOverrideState>
+): InstanceOverrideState {
+  if (!given) return { self: EMPTY_SELF_OVERRIDES, descendants: EMPTY_DESCENDANT_OVERRIDES }
+  const self = given.self ? shareEmptySelf(given.self) : EMPTY_SELF_OVERRIDES
+  const descendants = given.descendants
+    ? shareEmptyDescendants(given.descendants)
+    : EMPTY_DESCENDANT_OVERRIDES
+  if (isFullOverrideState(given) && given.self === self && given.descendants === descendants) {
+    return given
+  }
+  return { self, descendants }
 }
 
 export interface SerializedOverrideValue {
@@ -82,28 +143,32 @@ export function deserializeInstanceOverrideState(state: unknown): InstanceOverri
   if (!state || typeof state !== 'object' || Array.isArray(state)) {
     return createInstanceOverrideState()
   }
-  const self =
-    'self' in state ? deserializeEntries(state.self) : new Map<InstanceOverrideField, unknown>()
-  const descendants = new Map<string, Map<InstanceOverrideField, unknown>>()
-  if ('descendants' in state && Array.isArray(state.descendants)) {
+  const result = createInstanceOverrideState()
+  if ('self' in state) result.self = shareEmptySelf(deserializeEntries(state.self))
+  if ('descendants' in state && Array.isArray(state.descendants) && state.descendants.length > 0) {
     for (const entry of state.descendants) {
       if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string') continue
-      descendants.set(entry[0], deserializeEntries(entry[1]))
+      mutableDescendants(result).set(entry[0], deserializeEntries(entry[1]))
     }
   }
-  return { self, descendants }
+  return result
 }
 
 export function cloneInstanceOverrideState(state: InstanceOverrideState): InstanceOverrideState {
-  return {
-    self: new Map([...state.self].map(([field, value]) => [field, structuredClone(value)])),
-    descendants: new Map(
-      [...state.descendants].map(([id, fields]) => [
-        id,
-        new Map([...fields].map(([field, value]) => [field, structuredClone(value)]))
-      ])
-    )
-  }
+  const self =
+    state.self.size > 0
+      ? new Map([...state.self].map(([field, value]) => [field, structuredClone(value)]))
+      : EMPTY_SELF_OVERRIDES
+  const descendants =
+    state.descendants.size > 0
+      ? new Map(
+          [...state.descendants].map(([id, fields]) => [
+            id,
+            new Map([...fields].map(([field, value]) => [field, structuredClone(value)]))
+          ])
+        )
+      : EMPTY_DESCENDANT_OVERRIDES
+  return { self, descendants }
 }
 
 export interface InstanceOverrideReferenceMapper {
@@ -168,13 +233,30 @@ export function remapInstanceOverrideState(
         return mapped === undefined ? [] : [[mapped, remapValue(field, value)] as const]
       })
     )
-  const descendants = new Map<string, Map<string, unknown>>()
-  for (const [id, entries] of state.descendants) {
-    const mapped = references.node(id)
-    if (descendants.has(mapped)) throw new Error(`Duplicate remapped override target ${mapped}`)
-    descendants.set(mapped, fields(entries))
+  const self = state.self.size > 0 ? shareEmptySelf(fields(state.self)) : EMPTY_SELF_OVERRIDES
+  let descendants: Map<string, Map<InstanceOverrideField, unknown>> = EMPTY_DESCENDANT_OVERRIDES
+  if (state.descendants.size > 0) {
+    descendants = new Map<string, Map<InstanceOverrideField, unknown>>()
+    for (const [id, entries] of state.descendants) {
+      const mapped = references.node(id)
+      if (descendants.has(mapped)) throw new Error(`Duplicate remapped override target ${mapped}`)
+      descendants.set(mapped, fields(entries))
+    }
   }
-  return { self: fields(state.self), descendants }
+  return { self, descendants }
+}
+
+export function remapDescendantOverrideTargets(
+  state: InstanceOverrideState,
+  mapTarget: (id: string) => string
+): InstanceOverrideState {
+  if (state.descendants.size === 0) return state
+  return createInstanceOverrideState({
+    self: state.self,
+    descendants: new Map(
+      [...state.descendants].map(([target, fields]) => [mapTarget(target), fields])
+    )
+  })
 }
 
 export function getInstanceOverride(
@@ -217,12 +299,39 @@ export function setInstanceOverride(
   value: unknown = true
 ): void {
   if (nodeId === instanceId) {
-    state.self.set(field, value)
+    mutableSelf(state).set(field, value)
     return
   }
-  const fields = state.descendants.get(nodeId) ?? new Map<string, unknown>()
+  const descendants = mutableDescendants(state)
+  const fields = descendants.get(nodeId) ?? new Map<string, unknown>()
   fields.set(field, value)
-  state.descendants.set(nodeId, fields)
+  descendants.set(nodeId, fields)
+}
+
+export function setSelfOverrides(
+  state: InstanceOverrideState,
+  fields: Map<InstanceOverrideField, unknown>
+): void {
+  state.self = shareEmptySelf(fields)
+}
+
+export function deleteDescendantOverrides(state: InstanceOverrideState, nodeId: string): boolean {
+  if (state.descendants === EMPTY_DESCENDANT_OVERRIDES) return false
+  const deleted = state.descendants.delete(nodeId)
+  if (deleted) state.descendants = shareEmptyDescendants(state.descendants)
+  return deleted
+}
+
+export function setDescendantOverrides(
+  state: InstanceOverrideState,
+  nodeId: string,
+  fields: Map<InstanceOverrideField, unknown>
+): void {
+  if (fields.size === 0) {
+    deleteDescendantOverrides(state, nodeId)
+    return
+  }
+  mutableDescendants(state).set(nodeId, fields)
 }
 
 export function deleteInstanceOverride(
@@ -232,14 +341,18 @@ export function deleteInstanceOverride(
   field: InstanceOverrideField
 ): boolean {
   const fields = nodeId === instanceId ? state.self : state.descendants.get(nodeId)
-  if (!fields?.delete(field)) return false
-  if (nodeId !== instanceId && fields.size === 0) state.descendants.delete(nodeId)
+  if (!fields || fields === EMPTY_SELF_OVERRIDES || !fields.delete(field)) return false
+  if (nodeId === instanceId) {
+    state.self = shareEmptySelf(state.self)
+  } else if (fields.size === 0) {
+    deleteDescendantOverrides(state, nodeId)
+  }
   return true
 }
 
 export function clearInstanceOverrides(state: InstanceOverrideState): void {
-  state.self.clear()
-  state.descendants.clear()
+  state.self = EMPTY_SELF_OVERRIDES
+  state.descendants = EMPTY_DESCENDANT_OVERRIDES
 }
 
 export function forEachInstanceOverride(

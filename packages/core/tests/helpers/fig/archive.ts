@@ -1,8 +1,10 @@
 import { deflateSync } from 'fflate'
 
+import { FigmaAPI } from '@open-pencil/core/figma-api'
 import { parseFigFile } from '@open-pencil/core/io/formats/fig'
 import { type parseFigBuffer, writeFigArchive } from '@open-pencil/fig'
 import { getCompiledSchema, getSchemaBytes, type NodeChange } from '@open-pencil/kiwi/fig/codec'
+import { SceneGraph } from '@open-pencil/scene-graph'
 import { expectDefined } from '@open-pencil/test-support/assert'
 
 /** Opens saved bytes as the editor does: only the first page is read up front. */
@@ -27,6 +29,17 @@ export function encodeArchive(
     metaJSON: parsed.metaJSON ?? '{}',
     ...(images ? { images } : {})
   })
+}
+
+/** A single-page document with one card and a blue-gray page background for thumbnail/meta tests. */
+export function landingPage() {
+  const graph = new SceneGraph()
+  const page = graph.getPages()[0]
+  graph.createNode('RECTANGLE', page.id, { name: 'Card', x: 49, y: 3, width: 345, height: 308 })
+  new FigmaAPI(graph).currentPage.backgrounds = [
+    { type: 'SOLID', color: { r: 0.2, g: 0.4, b: 0.6 }, opacity: 1, visible: true }
+  ]
+  return { graph, pageId: page.id }
 }
 
 /** A .fig holding `nodeChanges` and nothing else, as a test writes one from records. */

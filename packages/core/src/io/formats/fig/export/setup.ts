@@ -1,20 +1,25 @@
 import { figArchiveMetaJSON, type FigUnreadVariable } from '@open-pencil/fig'
 import {
   applyVariableModes,
-  buildComponentPropIndex,
   exportCanvasGuides,
   FigBlobTable,
   figImageEntries,
   importCanvasGuides,
+  lowSessionLocalId,
   parseGuidOrNull,
   type FigNodeChangeExportRuntime,
+  type SceneNodeExportCache,
   makeCanvasNodeChange,
-  makeDocumentNodeChange,
-  savedPropertyCopyIds
+  makeDocumentNodeChange
 } from '@open-pencil/fig/node-change'
 import type { NodeChange } from '@open-pencil/kiwi/fig/codec'
 import { guidToString, stringToGuid } from '@open-pencil/kiwi/fig/guid'
-import type { PluginDataEntry, SceneGraph, SceneNode } from '@open-pencil/scene-graph'
+import type {
+  ComponentPropertyDefinition,
+  PluginDataEntry,
+  SceneGraph,
+  SceneNode
+} from '@open-pencil/scene-graph'
 import {
   mapTransitionVariables,
   readBehaviour,
@@ -25,7 +30,6 @@ import { hasMotion } from '@open-pencil/scene-graph/motion'
 import { orderKeyBetween, siblingOrderKeys } from '@open-pencil/scene-graph/order-keys'
 import type { GUID } from '@open-pencil/scene-graph/primitives'
 import { ownsSlotContent } from '@open-pencil/scene-graph/slots'
-import { appendAll } from '@open-pencil/std/arrays'
 
 import { CANVAS_BG_COLOR } from '#core/constants'
 import { getPageColor } from '#core/figma-api/page-backgrounds'
@@ -33,6 +37,20 @@ import { applyDocumentPluginData } from '#core/io/formats/fig/document-metadata'
 import { documentThumbnailSubject, figThumbnailPageId } from '#core/io/formats/fig/thumbnail-page'
 import { settleFontDigestMap } from '#core/kiwi/fig/node-change/font/digests'
 
+import {
+  archiveRecordIdSet,
+  LazyAssignedGuidSet,
+  LazyNodeGuidMap,
+  ownGuid,
+  type ArchiveRecordOwners,
+  type GuidLookup
+} from './guid-index'
+import {
+  collectNodePropertyIds,
+  nodeMaxLocalId,
+  scanGraphForExport,
+  type GraphExportScan
+} from './scan'
 import { renderFigThumbnail, type FigThumbnailOptions } from './thumbnail'
 import { assignVariableGuid, assignVariableGuids } from './variables'
 
@@ -49,47 +67,26 @@ export interface CanvasExportEntry {
 /** The name Figma gives a file it was not told the name of. */
 const UNTITLED_FILE_NAME = 'Untitled'
 
-/**
- * The GUID a layer without a `source.id` is saved under: its graph ID, which has Figma's
- * `sessionID:localID` shape and never changes, so later saves keep it. A layer opened from a
- * file has its record's GUID as its ID, so it keeps that record even when something, such as a
- * room's copy of it, cleared its `source.id`. Another layer that keeps the GUID as its
- * `source.id`, and GUIDs already written, win over it.
- */
-function ownGuid(
-  id: string,
-  sourceOwners: ReadonlyMap<string, string>,
-  assignedGuidValues: ReadonlySet<string>
-): GUID | null {
-  const guid = parseGuidOrNull(id)
-  if (!guid) return null
-  const key = `${guid.sessionID}:${guid.localID}`
-  const owner = sourceOwners.get(key)
-  return (owner !== undefined && owner !== id) || assignedGuidValues.has(key) ? null : guid
-}
-
-/**
- * Whether a layer was opened from a file. A style keeps an ID of its own in `source.id`, which
- * only names a saved record when it spells a GUID; one made by token import or paste does not.
- */
-function savedFromFile(node: SceneNode): boolean {
-  if (!node.source.id) return false
-  return node.sharedStyleType === null || parseGuidOrNull(node.source.id) !== null
-}
-
-function assignOwnLayerGuids(
+/** Highest low-session local ID across `extraIds`, variables, collections, and modes. */
+function maxClaimedLocalId(
   graph: SceneGraph,
-  sourceOwners: ReadonlyMap<string, string>,
-  nodeIdToGuid: Map<string, GUID>,
-  assignedGuidValues: Set<string>
-): void {
-  for (const node of graph.nodes.values()) {
-    if (savedFromFile(node) || node.id === graph.rootId || nodeIdToGuid.has(node.id)) continue
-    const guid = ownGuid(node.id, sourceOwners, assignedGuidValues)
-    if (!guid) continue
-    nodeIdToGuid.set(node.id, guid)
-    assignedGuidValues.add(`${guid.sessionID}:${guid.localID}`)
+  initialMax: number,
+  ...idGroups: Iterable<string>[]
+): number {
+  let last = initialMax
+  const claim = (id: string) => {
+    const local = lowSessionLocalId(id)
+    if (local > last) last = local
   }
+  for (const ids of idGroups) {
+    for (const id of ids) claim(id)
+  }
+  for (const id of graph.variables.keys()) claim(id)
+  for (const [collectionId, collection] of graph.variableCollections) {
+    claim(collectionId)
+    for (const mode of collection.modes) claim(mode.modeId)
+  }
+  return last
 }
 
 /**
@@ -98,23 +95,12 @@ function assignOwnLayerGuids(
  * variants' copies of their sets' properties are saved under.
  */
 export function firstUnclaimedLocalId(graph: SceneGraph, reservedIds: Iterable<string>): number {
-  const ids = [...reservedIds, ...savedPropertyCopyIds(graph), ...graph.variables.keys()]
-  for (const node of graph.nodes.values()) ids.push(node.source.id || node.id)
-  for (const [collectionId, collection] of graph.variableCollections)
-    appendAll(ids, [collectionId, ...collection.modes.map((mode) => mode.modeId)])
-  let last = 0
-  for (const id of ids) {
-    const guid = parseGuidOrNull(id)
-    if (guid && guid.sessionID <= 1) last = Math.max(last, guid.localID)
+  let maxNodeLocalId = 0
+  for (const node of graph.nodes.values()) {
+    const local = nodeMaxLocalId(graph, node)
+    if (local > maxNodeLocalId) maxNodeLocalId = local
   }
-  return last + 1
-}
-
-/** The layer that keeps each GUID as its `source.id`, by GUID. */
-function layerSourceOwners(graph: SceneGraph): Map<string, string> {
-  const owners = new Map<string, string>()
-  for (const node of graph.nodes.values()) if (node.source.id) owners.set(node.source.id, node.id)
-  return owners
+  return maxClaimedLocalId(graph, maxNodeLocalId, reservedIds) + 1
 }
 
 /** The GUIDs layers keep from the file they were read from, which variables must not take. */
@@ -128,12 +114,7 @@ export function layerSourceGuids(graph: SceneGraph): Set<string> {
 
 export function collectComponentPropertyIds(graph: SceneGraph): string[] {
   const ids = new Set<string>()
-  for (const node of graph.getAllNodes()) {
-    for (const definition of node.componentPropertyDefinitions) ids.add(definition.id)
-    for (const reference of node.componentPropertyReferences) ids.add(reference.propertyId)
-    for (const propertyId of Object.keys(node.componentPropertyAssignments)) ids.add(propertyId)
-    for (const spec of node.variantPropSpecs) ids.add(spec.propDefId)
-  }
+  for (const node of graph.getAllNodes()) collectNodePropertyIds(node, ids)
   return [...ids]
 }
 
@@ -143,11 +124,11 @@ export function collectComponentPropertyIds(graph: SceneGraph): string[] {
  * drops from a paste, is replaced.
  */
 function assignComponentPropertyGuids(
-  propertyIds: readonly string[],
+  propertyIds: Iterable<string>,
   localIdCounter: { value: number },
   propertyIdToGuid: Map<string, GUID>,
   assignedGuidValues: Set<string>,
-  nodeSourceGuidValues: Set<string>,
+  nodeSourceGuidValues: GuidLookup,
   intoArchive: boolean
 ): void {
   for (const propertyId of propertyIds) {
@@ -174,22 +155,25 @@ function assignComponentPropertyGuids(
  */
 function renamedBehaviourPluginData(
   graph: SceneGraph,
+  behaviourNodeIds: readonly string[],
   propertyIdToGuid: Map<string, GUID>,
   varIdToGuid: Map<string, GUID>
 ): Map<string, PluginDataEntry[]> {
+  const renamed = new Map<string, PluginDataEntry[]>()
+  if (behaviourNodeIds.length === 0) return renamed
   const renameBy = (guids: Map<string, GUID>) => (id: string) => {
     const guid = guids.get(id)
     return guid ? guidToString(guid) : id
   }
-  const renamed = new Map<string, PluginDataEntry[]>()
-  for (const node of graph.getAllNodes()) {
+  const renameProperty = renameBy(propertyIdToGuid)
+  const renameVariable = renameBy(varIdToGuid)
+  for (const nodeId of behaviourNodeIds) {
+    const node = graph.nodes.get(nodeId)
+    if (!node) continue
     const behaviour = readBehaviour(node)
     if (!behaviour) continue
-    const properties = renameBehaviourProperties(behaviour, renameBy(propertyIdToGuid))
-    renamed.set(
-      node.id,
-      withBehaviour(node, mapTransitionVariables(properties, renameBy(varIdToGuid)))
-    )
+    const properties = renameBehaviourProperties(behaviour, renameProperty)
+    renamed.set(node.id, withBehaviour(node, mapTransitionVariables(properties, renameVariable)))
   }
   return renamed
 }
@@ -219,6 +203,27 @@ function applyImportedCanvasFields(page: FigExportPage, canvasNc: KiwiNodeChange
   if (typeof strokeWeight === 'number') canvasNc.strokeWeight = strokeWeight
 }
 
+function needsInternalCanvas(
+  graph: SceneGraph,
+  keepsUnreadRecords: boolean,
+  scopedRecordIds?: ReadonlySet<string>
+): boolean {
+  if (graph.variableCollections.size > 0 || keepsUnreadRecords) return true
+  const requiresInternal = (node: SceneNode) =>
+    node.sharedStyleType !== null || ownsSlotContent(graph, node) || hasMotion(node)
+  if (scopedRecordIds) {
+    for (const id of scopedRecordIds) {
+      const node = graph.nodes.get(id)
+      if (node && requiresInternal(node)) return true
+    }
+    return false
+  }
+  for (const node of graph.nodes.values()) {
+    if (requiresInternal(node)) return true
+  }
+  return false
+}
+
 function buildCanvasEntries(
   graph: SceneGraph,
   pages: FigExportPage[],
@@ -227,7 +232,8 @@ function buildCanvasEntries(
   nodeIdToGuid: Map<string, GUID>,
   assignedGuidValues: Set<string>,
   sourceOwners: ReadonlyMap<string, string>,
-  keepsUnreadRecords: boolean
+  keepsUnreadRecords: boolean,
+  scopedRecordIds?: ReadonlySet<string>
 ): { canvasEntries: CanvasExportEntry[]; internalCanvasGuid: GUID | null } {
   const canvasEntries: CanvasExportEntry[] = []
   let internalCanvasGuid: GUID | null = null
@@ -272,14 +278,9 @@ function buildCanvasEntries(
     canvasEntries.push({ page, canvasGuid, canvasNc })
   }
 
-  const hasSharedStyles = [...graph.nodes.values()].some((node) => node.sharedStyleType !== null)
-  const hasSlotContent = [...graph.nodes.values()].some((node) => ownsSlotContent(graph, node))
-  // A layer's tracks and presets are written on the internal canvas.
-  const writesMotion = [...graph.nodes.values()].some(hasMotion)
-  const hasVariables = graph.variableCollections.size > 0 || keepsUnreadRecords
   if (
-    (hasVariables || hasSharedStyles || hasSlotContent || writesMotion) &&
-    internalCanvasGuid === null
+    internalCanvasGuid === null &&
+    needsInternalCanvas(graph, keepsUnreadRecords, scopedRecordIds)
   ) {
     internalCanvasGuid = { sessionID: 0, localID: localIdCounter.value++ }
     assignedGuidValues.add(`${internalCanvasGuid.sessionID}:${internalCanvasGuid.localID}`)
@@ -318,9 +319,11 @@ export interface FigExportSetup {
   /** The GUID each variant's copy of a set property is written with, by variant and property. */
   propertyCopyGuids: Map<string, GUID>
   fontDigestMap: Map<string, Uint8Array>
-  componentPropertyDefinitionsById: ReturnType<typeof buildComponentPropIndex>
+  componentPropertyDefinitionsById: ReadonlyMap<string, ComponentPropertyDefinition>
   pluginDataOverrides: ReadonlyMap<string, PluginDataEntry[]>
   recordOwners?: ReadonlyMap<string, string>
+  exportCache: SceneNodeExportCache
+  scan: GraphExportScan
 }
 
 export interface FigExportSetupOptions {
@@ -334,17 +337,34 @@ export interface FigExportSetupOptions {
    */
   blobs?: FigBlobTable
   /**
-   * The layer each archive GUID belongs to; only that layer writes the archive's record. Writing
-   * into an archive preserves new layers' numeric graph IDs when unclaimed across all pages;
-   * incompatible or colliding IDs fall back to counter GUIDs past the archive's reserved range.
+   * Bidirectional map between archive GUIDs and the layers they became; only the owning layer
+   * writes the archive's record. Writing into an archive preserves new layers' numeric graph IDs
+   * when unclaimed across all pages; incompatible or colliding IDs fall back to counter GUIDs
+   * past the archive's reserved range.
    */
-  recordOwners?: ReadonlyMap<string, string>
+  recordOwners?: ArchiveRecordOwners
   /** Writing into an archive: the variables, collections and modes it holds keep their GUIDs. */
   archiveResourceIds?: ReadonlySet<string>
   /** Records the document never read, which the write keeps, so nothing new takes their GUIDs. */
   unreadVariables?: readonly FigUnreadVariable[]
   /** Leaves the document's comments out of its record. */
   withoutComments?: boolean
+  /** When writing only a subset of records, scopes font and internal-canvas scans to them. */
+  scopedRecordIds?: ReadonlySet<string>
+  /** Precomputed graph scan to reuse when comparing an archived baseline with no scan delta. */
+  scan?: GraphExportScan
+  /** Pre-seeded serializer caches (e.g. shared style maps) reused across records. */
+  exportCache?: SceneNodeExportCache
+}
+
+function startingLocalId(
+  graph: SceneGraph,
+  scan: GraphExportScan,
+  assignedGuidValues: Iterable<string>,
+  nextLocalId: number | undefined
+): number {
+  const last = maxClaimedLocalId(graph, scan.maxNodeLocalId, scan.propertyIds, assignedGuidValues)
+  return Math.max(2, last + 1, nextLocalId ?? 0)
 }
 
 /**
@@ -356,9 +376,8 @@ export async function prepareFigExport(
   runtime: FigNodeChangeExportRuntime,
   options: FigExportSetupOptions = {}
 ): Promise<FigExportSetup> {
-  const fontDigestMap = await settleFontDigestMap(graph)
+  const fontDigestMap = await settleFontDigestMap(graph, options.scopedRecordIds)
   const docGuid = { sessionID: 0, localID: 0 }
-  const localIdCounter = { value: 2 }
 
   const documentNc = makeDocumentNodeChange(docGuid, graph.documentColorSpace)
   const rootNode = graph.getNode(graph.rootId)
@@ -366,8 +385,8 @@ export async function prepareFigExport(
   applyDocumentPluginData(documentNc, graph, { withoutComments: options.withoutComments })
 
   const pages = graph.getPages(true)
-  const nodeIdToGuid = new Map<string, GUID>()
-  const assignedGuidValues = new Set<string>()
+  const nodeIdToGuid = new LazyNodeGuidMap()
+  const assignedGuidValues = new LazyAssignedGuidSet()
   // No layer takes the document's GUID, which an imported "0:0" would, or an unread record's.
   assignedGuidValues.add(`${docGuid.sessionID}:${docGuid.localID}`)
   for (const {
@@ -378,16 +397,13 @@ export async function prepareFigExport(
   const modeIdToGuid = new Map<string, GUID>()
   const propertyIdToGuid = new Map<string, GUID>()
 
-  const nodeSourceGuidValues = layerSourceGuids(graph)
-  const sourceOwners = layerSourceOwners(graph)
-  const archiveRecordIds = new Set(options.archiveRecordIds)
-  const propertyIds = collectComponentPropertyIds(graph)
+  const scan = options.scan ?? scanGraphForExport(graph)
+  const { sourceOwners, propertyIds, componentPropertyDefinitionsById, behaviourNodeIds } = scan
+  const archiveRecordIds = archiveRecordIdSet(options.archiveRecordIds)
   // Before any canvas, variable or layer takes a counter GUID, so none collides with a reserved one.
-  localIdCounter.value = Math.max(
-    localIdCounter.value,
-    firstUnclaimedLocalId(graph, [...propertyIds, ...assignedGuidValues]),
-    options.nextLocalId ?? 0
-  )
+  const localIdCounter = {
+    value: startingLocalId(graph, scan, assignedGuidValues, options.nextLocalId)
+  }
 
   const { canvasEntries, internalCanvasGuid } = buildCanvasEntries(
     graph,
@@ -397,13 +413,14 @@ export async function prepareFigExport(
     nodeIdToGuid,
     assignedGuidValues,
     sourceOwners,
-    !!options.unreadVariables?.length
+    !!options.unreadVariables?.length,
+    options.scopedRecordIds
   )
-  // Archive records keep their GUIDs: claim them before any copy that kept one can.
-  for (const [guid, nodeId] of options.recordOwners ?? []) {
-    if (nodeIdToGuid.has(nodeId) || !graph.nodes.has(nodeId)) continue
-    nodeIdToGuid.set(nodeId, stringToGuid(guid))
-    assignedGuidValues.add(guid)
+  // Archive records keep their GUIDs: claim them lazily before any copy that kept one can.
+  if (options.recordOwners && options.recordOwners.byGuid.size > 0) {
+    const canvasNodeIds = new Set(nodeIdToGuid.keys())
+    assignedGuidValues.bindRecordOwners(graph, options.recordOwners, canvasNodeIds)
+    nodeIdToGuid.bindRecordOwners(graph, options.recordOwners.byNode)
   }
 
   // Assign variable GUIDs AFTER canvas entries so that source.id-derived
@@ -415,7 +432,7 @@ export async function prepareFigExport(
     varIdToGuid,
     modeIdToGuid,
     assignedGuidValues,
-    nodeSourceGuidValues,
+    sourceOwners,
     archived
       ? (id) =>
           archived.has(id) ||
@@ -428,7 +445,7 @@ export async function prepareFigExport(
     localIdCounter,
     propertyIdToGuid,
     assignedGuidValues,
-    nodeSourceGuidValues,
+    sourceOwners,
     archived !== undefined
   )
   // Pages set modes as layers do, through the collection and mode GUIDs just assigned.
@@ -436,8 +453,13 @@ export async function prepareFigExport(
     const node = graph.getNode(page.id)
     if (node) applyVariableModes({ graph, varIdToGuid, modeIdToGuid }, node, canvasNc)
   }
-  const pluginDataOverrides = renamedBehaviourPluginData(graph, propertyIdToGuid, varIdToGuid)
-  assignOwnLayerGuids(graph, sourceOwners, nodeIdToGuid, assignedGuidValues)
+  const pluginDataOverrides = renamedBehaviourPluginData(
+    graph,
+    behaviourNodeIds,
+    propertyIdToGuid,
+    varIdToGuid
+  )
+  nodeIdToGuid.enableOwnGuids(graph, sourceOwners, assignedGuidValues)
 
   return {
     graph,
@@ -456,9 +478,11 @@ export async function prepareFigExport(
     propertyIdToGuid,
     propertyCopyGuids: new Map<string, GUID>(),
     fontDigestMap,
-    componentPropertyDefinitionsById: buildComponentPropIndex(graph),
+    componentPropertyDefinitionsById,
     pluginDataOverrides,
-    recordOwners: options.recordOwners
+    recordOwners: options.recordOwners?.byGuid,
+    exportCache: options.exportCache ?? {},
+    scan
   }
 }
 
@@ -475,7 +499,8 @@ export function figExportRecordOptions(setup: FigExportSetup) {
     propertyCopyGuids: setup.propertyCopyGuids,
     pluginDataOverrides: setup.pluginDataOverrides,
     recordOwners: setup.recordOwners,
-    runtime: setup.runtime
+    runtime: setup.runtime,
+    exportCache: setup.exportCache
   }
 }
 

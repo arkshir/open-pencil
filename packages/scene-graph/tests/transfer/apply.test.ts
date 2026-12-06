@@ -66,8 +66,9 @@ for (const corruption of ['binding', 'override', 'topology'] as const) {
   test(`commit rejects tampered ${corruption} references before inserting resources`, () => {
     const { target, plan } = setup()
     if (corruption === 'binding') plan.nodes[0].props.boundVariables = { paddingLeft: 'missing' }
-    if (corruption === 'override')
-      plan.nodes[0].props.instanceOverrides?.descendants.set('missing', new Map())
+    if (corruption === 'override' && plan.nodes[0].props.instanceOverrides) {
+      plan.nodes[0].props.instanceOverrides.descendants = new Map([['missing', new Map()]])
+    }
     if (corruption === 'topology') plan.rootIds.push(plan.nodes[1].id)
     const before = [...target.nodes.keys()]
     expect(() => applyGraphTransfer(target, plan)).toThrow()

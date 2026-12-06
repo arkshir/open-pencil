@@ -5,7 +5,9 @@ import type { SceneNode } from '../types'
 import { DEFAULT_HISTORY_LIMIT } from '../undo'
 import {
   copiedComponentLayerId,
+  deleteDescendantOverrides,
   hasInstanceOverride as hasNodeInstanceOverride,
+  setDescendantOverrides,
   type InstanceOverrideState
 } from './overrides'
 
@@ -190,7 +192,9 @@ export function restoreRemovedCopy(
     const { id, type, parentId, childIds: _childIds, ...props } = structuredClone(node)
     graph.createNodeWithId(id, type, id === root.id ? instParentId : parentId, props)
   }
-  for (const [id, fields] of entry.overrides) context.overrides.descendants.set(id, new Map(fields))
+  for (const [id, fields] of entry.overrides) {
+    setDescendantOverrides(context.overrides, id, new Map(fields))
+  }
   return graph.nodes.get(root.id)
 }
 
@@ -221,7 +225,7 @@ export function removeLeftoverCopies(
     for (const removed of nodes) {
       const fields = context.overrides.descendants.get(removed.id)
       if (fields) overrides.set(removed.id, new Map(fields))
-      context.overrides.descendants.delete(removed.id)
+      deleteDescendantOverrides(context.overrides, removed.id)
     }
     let copies = store.byInstance.get(context.instanceId)
     if (!copies) {

@@ -131,11 +131,13 @@ export interface SaveProgress {
 export function startSaveProgress(): SaveProgress {
   let written = 0
   let shown: ToastHandle | null = null
-  const label = () => formatBytes(written)
+  const label = () => (written > 0 ? formatBytes(written) : undefined)
   const timer = setTimeout(() => {
-    shown = toast.startProgress(notificationMessages.get().savingDocument, {
-      progressLabel: label()
-    })
+    const progressLabel = label()
+    shown = toast.startProgress(
+      notificationMessages.get().savingDocument,
+      progressLabel ? { progressLabel } : undefined
+    )
   }, SAVE_PROGRESS_DELAY_MS)
   return {
     track: (stream) =>

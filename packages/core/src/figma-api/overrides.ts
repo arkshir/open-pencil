@@ -8,7 +8,10 @@ import type {
   Stroke
 } from '@open-pencil/scene-graph'
 import { findInstanceAncestor } from '@open-pencil/scene-graph/instances'
-import type { InstanceOverrideState } from '@open-pencil/scene-graph/instances/overrides'
+import {
+  createInstanceOverrideState,
+  type InstanceOverrideState
+} from '@open-pencil/scene-graph/instances/overrides'
 import { appendAll } from '@open-pencil/std/arrays'
 
 import { graphOf } from '#core/figma-api/graph'
@@ -210,6 +213,7 @@ export function instanceOverrides(graph: SceneGraph, root: SceneNode): FigmaInst
 
 /** Clears an override state but what component properties set, which Figma keeps on reset. */
 function withoutEdits(graph: SceneGraph, state: InstanceOverrideState): InstanceOverrideState {
+  if (state.descendants.size === 0) return createInstanceOverrideState()
   const keep = (nodeId: string, fields: Map<string, unknown>) => {
     const node = graph.getNode(nodeId)
     const driven = node ? propertyFields(node) : new Set<string>()
@@ -220,7 +224,7 @@ function withoutEdits(graph: SceneGraph, state: InstanceOverrideState): Instance
       .map(([nodeId, fields]) => [nodeId, keep(nodeId, fields)] as const)
       .filter(([, fields]) => fields.size > 0)
   )
-  return { self: new Map(), descendants }
+  return createInstanceOverrideState({ descendants })
 }
 
 /**

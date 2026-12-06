@@ -55,6 +55,7 @@ function populate(request: FigSessionLoadRequest): void {
     requestId,
     baseRevision: request.baseRevision,
     populated: result.populated,
+    complete: session.allPagesLoaded(),
     checkpoint: result.checkpoint,
     delta: { ...changes, created: [] }
   })
@@ -63,29 +64,89 @@ function populate(request: FigSessionLoadRequest): void {
 type ArchiveRequest = Extract<
   FigSessionRequest,
   {
-    type: 'original-archive' | 'archive-info' | 'component-pages' | 'record-pages' | 'patch-archive'
+    type:
+      | 'original-archive'
+      | 'archive-info'
+      | 'component-pages'
+      | 'record-pages'
+      | 'images-named-for-figma'
+      | 'patch-archive'
+      | 'patch-canvas'
+      | 'stream-patched'
   }
 >
+
+type ArchiveOperations = ReturnType<typeof createFigArchiveOperations>
+
+type ArchiveRequestHandlers = {
+  [K in ArchiveRequest['type']]: (
+    ops: ArchiveOperations,
+    request: Extract<ArchiveRequest, { type: K }>
+  ) => void | Promise<void>
+}
+
+const ARCHIVE_REQUEST_HANDLERS: ArchiveRequestHandlers = {
+  'original-archive': (ops, { requestId }) => {
+    const bytes = ops.original()
+    respond({ type: 'original-archive-result', requestId, bytes }, [bytes.buffer])
+  },
+  'archive-info': (ops, { requestId }) => {
+    respond({ type: 'archive-info-result', requestId, info: ops.info() })
+  },
+  'component-pages': (ops, { requestId, componentIds }) => {
+    respond({
+      type: 'component-pages-result',
+      requestId,
+      pageIds: ops.componentPages(componentIds)
+    })
+  },
+  'record-pages': (ops, { requestId, recordIds }) => {
+    respond({ type: 'record-pages-result', requestId, pageIds: ops.recordPages(recordIds) })
+  },
+  'images-named-for-figma': async (ops, { requestId }) => {
+    respond({
+      type: 'images-named-for-figma-result',
+      requestId,
+      named: await ops.imagesNamedForFigma()
+    })
+  },
+  'patch-canvas': (ops, { requestId, patch }) => {
+    const canvas = ops.patchCanvas(patch)
+    respond({ type: 'patch-canvas-result', requestId, canvas }, [
+      canvas.schemaDeflated.buffer,
+      canvas.kiwiData.buffer
+    ])
+  },
+  'stream-patched': (ops, { requestId, canvasFig, input, port: streamPort }) => {
+    sendStream(ops.streamPatched(canvasFig, input), streamPort)
+    respond({ type: 'patch-archive-result', requestId })
+  },
+  'patch-archive': async (ops, { requestId, patch, input, port: streamPort }) => {
+    sendStream(await ops.patch(patch, input), streamPort)
+    respond({ type: 'patch-archive-result', requestId })
+  }
+}
+
+function isArchiveRequest(request: FigSessionRequest): request is ArchiveRequest {
+  return Object.hasOwn(ARCHIVE_REQUEST_HANDLERS, request.type)
+}
+
+function dispatchArchiveRequest<K extends ArchiveRequest['type']>(
+  ops: ArchiveOperations,
+  request: Extract<ArchiveRequest, { type: K }>
+): void | Promise<void> {
+  const handler: (
+    ops: ArchiveOperations,
+    request: Extract<ArchiveRequest, { type: K }>
+  ) => void | Promise<void> = ARCHIVE_REQUEST_HANDLERS[request.type]
+  return handler(ops, request)
+}
 
 async function answerArchiveRequest(request: ArchiveRequest): Promise<void> {
   const { requestId } = request
   try {
     if (!archive) throw new Error('FIG session has no original archive')
-    if (request.type === 'original-archive') {
-      const bytes = archive.original()
-      port?.postMessage({ type: 'original-archive-result', requestId, bytes }, [bytes.buffer])
-    } else if (request.type === 'archive-info') {
-      respond({ type: 'archive-info-result', requestId, info: archive.info() })
-    } else if (request.type === 'component-pages') {
-      const pageIds = archive.componentPages(request.componentIds)
-      respond({ type: 'component-pages-result', requestId, pageIds })
-    } else if (request.type === 'record-pages') {
-      const pageIds = archive.recordPages(request.recordIds)
-      respond({ type: 'record-pages-result', requestId, pageIds })
-    } else {
-      sendStream(await archive.patch(request.patch, request.input), request.port)
-      respond({ type: 'patch-archive-result', requestId })
-    }
+    await dispatchArchiveRequest(archive, request)
   } catch (error) {
     respond({
       type: 'archive-error',
@@ -97,13 +158,7 @@ async function answerArchiveRequest(request: ArchiveRequest): Promise<void> {
 
 function handleRequest(request: FigSessionRequest): void {
   try {
-    if (
-      request.type === 'original-archive' ||
-      request.type === 'archive-info' ||
-      request.type === 'component-pages' ||
-      request.type === 'record-pages' ||
-      request.type === 'patch-archive'
-    ) {
+    if (isArchiveRequest(request)) {
       void answerArchiveRequest(request)
       return
     }
@@ -149,9 +204,10 @@ self.onmessage = async (event: MessageEvent<FigSessionOpenRequest>) => {
     const archiveInfo = opened.session.archiveRecordInfo()
     archive = createFigArchiveOperations(request.buffer, () => archiveInfo)
     respond({ type: 'page-manifest', pages: opened.pages })
+    const complete = opened.allPagesLoaded()
     const keepsSession =
       request.options?.populate === 'first-page' || request.options?.populate === 'none'
-    session = keepsSession ? opened : undefined
+    session = keepsSession && !complete ? opened : undefined
     const mainThreadArchive = keepsSession ? request.buffer.slice(0) : undefined
     respond(
       {
@@ -159,7 +215,8 @@ self.onmessage = async (event: MessageEvent<FigSessionOpenRequest>) => {
         graph: serializeSceneGraph(opened.graph),
         checkpoint: opened.checkpoint(),
         archiveInfo,
-        archive: mainThreadArchive
+        archive: mainThreadArchive,
+        complete
       },
       mainThreadArchive ? [mainThreadArchive] : []
     )

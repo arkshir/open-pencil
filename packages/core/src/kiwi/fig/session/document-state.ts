@@ -18,12 +18,21 @@ interface ReaderState {
   bytes?: ArrayBuffer
   checkpoint?: FigSessionCheckpoint
   session?: ReturnType<typeof createFigDocumentSession>
+  /** Cached result of `session.checkpoint()`, invalidated whenever the session loads more records. */
+  cachedSessionCheckpoint?: FigSessionCheckpoint
   /** Records skipped by sessions this recovery state has opened. */
   diagnostics: FigReaderDiagnostic[]
   /** Every page is loaded and the reader released; only the diagnostics remain. */
   complete?: true
 }
 const states = new WeakMap<SceneGraph, ReaderState>()
+
+function currentCheckpoint(state: ReaderState | undefined): FigSessionCheckpoint | undefined {
+  if (!state) return undefined
+  if (!state.session) return state.checkpoint
+  state.cachedSessionCheckpoint ??= state.session.checkpoint()
+  return state.cachedSessionCheckpoint
+}
 /** Stops the population worker loading this graph's pages, while one does. */
 const workerStops = new WeakMap<SceneGraph, () => void>()
 
@@ -59,7 +68,7 @@ export function readerDiagnostics(graph: SceneGraph): readonly FigReaderDiagnost
 export function isReaderPagePending(graph: SceneGraph, pageId: string): boolean {
   const state = states.get(graph)
   if (!state || state.complete) return false
-  const checkpoint = state.session?.checkpoint() ?? state.checkpoint
+  const checkpoint = currentCheckpoint(state)
   const sourceId = checkpoint?.sources.find(([, graphId]) => graphId === pageId)?.[0]
   if (!sourceId) return false
   const session = state.session
@@ -87,8 +96,7 @@ export async function pendingReaderPageOfNode(
 
 /** Where the reader stands: which records became which layers, and which pages it loaded. */
 export function readerCheckpoint(graph: SceneGraph): FigSessionCheckpoint | undefined {
-  const state = states.get(graph)
-  return state?.session?.checkpoint() ?? state?.checkpoint
+  return currentCheckpoint(states.get(graph))
 }
 
 export function hasReaderSession(graph: SceneGraph): boolean {
@@ -107,6 +115,14 @@ export function populateAllFigPages(graph: SceneGraph): boolean {
   return changed
 }
 
+function completeReaderState(state: ReaderState, checkpoint?: FigSessionCheckpoint): void {
+  if (checkpoint) state.checkpoint = checkpoint
+  state.session = undefined
+  state.cachedSessionCheckpoint = undefined
+  state.bytes = undefined
+  state.complete = true
+}
+
 /**
  * Drop the session and the archive once every page is in the graph, internal ones included, which
  * the first full save loads. The session keeps every record of the file decoded, which for a
@@ -115,11 +131,8 @@ export function populateAllFigPages(graph: SceneGraph): boolean {
  */
 function releaseLoadedReader(state: ReaderState): void {
   const session = state.session
-  if (!session?.pages.every((page) => session.loadedPageIds.has(page.id))) return
-  state.checkpoint = session.checkpoint()
-  state.session = undefined
-  state.bytes = undefined
-  state.complete = true
+  if (!session || !session.allPagesLoaded()) return
+  completeReaderState(state, session.checkpoint())
 }
 
 /**
@@ -136,6 +149,7 @@ export function populateFigInternalPages(graph: SceneGraph): boolean {
   for (const page of session.pages) {
     if (!page.internalOnly || session.loadedPageIds.has(page.id)) continue
     graph.applyImportedStateDuring(() => session.loadPage(page.id))
+    state.cachedSessionCheckpoint = undefined
     changed = true
   }
   releaseLoadedReader(state)
@@ -150,7 +164,7 @@ export function hasPendingReaderPages(graph: SceneGraph): boolean {
   const state = states.get(graph)
   if (!state || state.complete) return false
   const session = state.session
-  return !session || !session.pages.every((page) => session.loadedPageIds.has(page.id))
+  return !session || !session.allPagesLoaded()
 }
 
 /**
@@ -165,8 +179,8 @@ export function populateReaderExport(
   if (!state || state.complete) return undefined
   const live = state.session
   // Every page is already in the graph the target was copied from.
-  if (live?.pages.every((page) => live.loadedPageIds.has(page.id))) return undefined
-  const checkpoint = live?.checkpoint() ?? state.checkpoint
+  if (live?.allPagesLoaded()) return undefined
+  const checkpoint = currentCheckpoint(state)
   if (!checkpoint || !state.bytes) throw new Error('Missing reader checkpoint')
   const session = createFigDocumentSession(state.bytes, readerSessionOptions(state.diagnostics), {
     graph: target,
@@ -181,6 +195,15 @@ export function populateReaderExport(
 export function updateReaderRecovery(graph: SceneGraph, checkpoint: FigSessionCheckpoint): void {
   const state = states.get(graph)
   if (state && !state.session) state.checkpoint = checkpoint
+}
+
+/**
+ * Mark the reader complete once a worker has loaded every page: drop the recovery archive bytes
+ * and keep only the final checkpoint for patched saves.
+ */
+export function markReaderComplete(graph: SceneGraph, checkpoint?: FigSessionCheckpoint): void {
+  const state = states.get(graph)
+  if (state) completeReaderState(state, checkpoint)
 }
 
 export function releaseReaderRecovery(graph: SceneGraph): void {
@@ -218,6 +241,7 @@ export function recoverReaderPage(graph: SceneGraph, pageId: string): boolean {
   const populated = !session.loadedPageIds.has(page.id)
   // The layers come from the opened file, as they do through the population worker's delta.
   graph.applyImportedStateDuring(() => session.loadPage(page.id))
+  state.cachedSessionCheckpoint = undefined
   releaseLoadedReader(state)
   return populated
 }
@@ -253,7 +277,9 @@ export function loadReaderVariants(
     return false
   }
   const session = liveReaderSession(graph, state)
-  return graph.applyImportedStateDuring(() => session.loadComponents(variantIds, accept))
+  const loaded = graph.applyImportedStateDuring(() => session.loadComponents(variantIds, accept))
+  state.cachedSessionCheckpoint = undefined
+  return loaded
 }
 
 /** `loadReaderVariants` for one variant, returning its layer once built. */

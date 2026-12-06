@@ -25,6 +25,10 @@ function frameWhileShown(visibility: Visibility, signal?: AbortSignal): Promise<
       reject(abortReason(signal))
       return
     }
+    if (typeof requestAnimationFrame !== 'function') {
+      resolve(true)
+      return
+    }
     let frame = 0
     const stop = watch(visibility, (state) => {
       if (state === 'hidden') finish(false)
@@ -34,7 +38,7 @@ function frameWhileShown(visibility: Visibility, signal?: AbortSignal): Promise<
       if (signal) reject(abortReason(signal))
     }
     function cleanup() {
-      cancelAnimationFrame(frame)
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
       stop()
       signal?.removeEventListener('abort', abort)
     }
@@ -82,6 +86,7 @@ function shown(visibility: Visibility, signal?: AbortSignal): Promise<undefined>
  * shown again, and a tab hidden while waiting stops waiting.
  */
 export async function nextFrame(options: NextFrameOptions = {}): Promise<void> {
+  if (typeof requestAnimationFrame !== 'function') return
   const visibility = options.visibility ?? documentVisibility
   if (visibility.value === 'hidden') return
   await frameWhileShown(visibility)

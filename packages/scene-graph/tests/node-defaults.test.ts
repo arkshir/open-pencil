@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import type { SceneNode } from '@open-pencil/scene-graph'
+import { setInstanceOverride } from '@open-pencil/scene-graph/instances/overrides'
 import { createDefaultNode } from '@open-pencil/scene-graph/node-defaults'
 
 describe('createDefaultNode', () => {
@@ -10,19 +11,28 @@ describe('createDefaultNode', () => {
     expect(second.source).not.toBe(first.source)
     expect(second.source.fig).not.toBe(first.source.fig)
     expect(second.instanceOverrides).not.toBe(first.instanceOverrides)
-    for (const empty of [first.childIds, first.boundVariables, first.source.editedFields]) {
+    expect(second.instanceOverrides.self).toBe(first.instanceOverrides.self)
+    expect(second.instanceOverrides.descendants).toBe(first.instanceOverrides.descendants)
+    for (const empty of [
+      first.childIds,
+      first.boundVariables,
+      first.source.editedFields,
+      first.keyframeTracks,
+      first.motionPresets
+    ]) {
       expect(Object.isFrozen(empty)).toBe(true)
     }
     expect(second.childIds).toBe(first.childIds)
     expect(() => first.childIds.push('child')).toThrow(TypeError)
+    expect(() => first.instanceOverrides.self.set('width', 200)).toThrow(TypeError)
     expect(Reflect.set(first.boundVariables, 'width', 'variable')).toBe(false)
 
     // A layer's lists and records are replaced, never edited in place.
     first.childIds = ['child']
     first.source.editedFields = ['width']
     first.source.fig.rawNodeFields = { test: true }
-    first.instanceOverrides.self.set('width', 200)
-    first.instanceOverrides.descendants.set('child', new Map([['height', 300]]))
+    setInstanceOverride(first.instanceOverrides, first.id, first.id, 'width', 200)
+    setInstanceOverride(first.instanceOverrides, first.id, 'child', 'height', 300)
     first.boundVariables = { width: 'variable' }
     first.pluginRelaunchData = [
       { pluginId: 'plugin', command: 'command', message: 'message', isDeleted: false }
@@ -80,7 +90,7 @@ describe('createDefaultNode', () => {
   test('imported fields keep their values and ownership without mutating the input', () => {
     const imported = createDefaultNode(() => 'imported', 'TEXT')
     imported.source.editedFields = ['width']
-    imported.instanceOverrides.self.set('width', 240)
+    setInstanceOverride(imported.instanceOverrides, imported.id, imported.id, 'width', 240)
     imported.variableBindingScales = { width: 2 }
     const before = structuredClone(imported)
     Object.freeze(imported)

@@ -1,4 +1,3 @@
-import { mapValues, omitBy } from 'es-toolkit/object'
 import { isEqual, isPlainObject } from 'es-toolkit/predicate'
 
 import type {
@@ -128,14 +127,50 @@ export interface ArchiveChangeSummary {
   documentChanged: boolean
 }
 
-/** A value without its unset keys: a field set to `undefined` and one removed are the same. */
-function withoutUnset(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutUnset)
-  if (!isPlainObject(value)) return value
-  return mapValues(
-    omitBy(value, (field) => field === undefined),
-    withoutUnset
-  )
+/** Whether two values match ignoring keys set to `undefined`, without cloning either value. */
+function sameWithoutUnset(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!sameWithoutUnset(a[i], b[i])) return false
+    return true
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    for (const key in a) {
+      if (!Object.hasOwn(a, key)) continue
+      const av = a[key]
+      const bv = b[key]
+      if (av === undefined && bv === undefined) continue
+      if (!sameWithoutUnset(av, bv)) return false
+    }
+    for (const key in b) {
+      if (!Object.hasOwn(b, key)) continue
+      if (!Object.hasOwn(a, key) && b[key] !== undefined) return false
+    }
+    return true
+  }
+  return isEqual(a, b)
+}
+
+function sameMapSnapshot<V>(
+  saved: ReadonlyArray<[string, V]>,
+  current: ReadonlyMap<string, V>,
+  equal: (left: V, right: V) => boolean
+): boolean {
+  if (saved.length !== current.size) return false
+  let index = 0
+  for (const [id, value] of current) {
+    const entry = saved[index++]
+    if (entry[0] !== id || !equal(entry[1], value)) return false
+  }
+  return true
+}
+
+function sameSettings(saved: SettingsSnapshot, graph: SceneGraph): boolean {
+  if (saved.colorSpace !== graph.documentColorSpace || saved.kind !== graph.documentKind) {
+    return false
+  }
+  return sameMapSnapshot(saved.libraries, graph.enabledLibraries, isEqual)
 }
 
 export function archiveChanges(graph: SceneGraph): ArchiveChangeSummary | undefined {
@@ -143,18 +178,18 @@ export function archiveChanges(graph: SceneGraph): ArchiveChangeSummary | undefi
   if (!entry) return undefined
   const changedVariables = new Set<string>()
   for (const [id, variable] of graph.variables)
-    if (!isEqual(withoutUnset(entry.variables.get(id)), withoutUnset(variable)))
-      changedVariables.add(id)
+    if (!sameWithoutUnset(entry.variables.get(id), variable)) changedVariables.add(id)
   for (const id of entry.variables.keys()) if (!graph.variables.has(id)) changedVariables.add(id)
   return {
     touched: entry.touched,
     resourceIds: entry.resourceIds,
     changedVariables,
-    collectionsChanged: !isEqual(
-      withoutUnset(entry.collections),
-      withoutUnset(collectionsSnapshot(graph))
+    collectionsChanged: !sameMapSnapshot(
+      entry.collections,
+      graph.variableCollections,
+      sameWithoutUnset
     ),
-    documentChanged: !isEqual(entry.settings, settingsSnapshot(graph))
+    documentChanged: !sameSettings(entry.settings, graph)
   }
 }
 

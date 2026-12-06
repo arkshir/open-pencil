@@ -36,6 +36,8 @@ import {
   variableColorExpressionSchema
 } from '@open-pencil/scene-graph/variables'
 
+import type { GuidLookup } from './guid-index'
+
 /**
  * Identity allocation shared by the two writers. The document exporter and the clipboard
  * both emit variables, modes and shared styles ahead of the nodes that reference them; when
@@ -45,7 +47,7 @@ export function assignVariableGuid(
   id: string,
   localIdCounter: { value: number },
   assignedGuidValues: Set<string>,
-  nodeSourceGuidValues: Set<string>,
+  nodeSourceGuidValues: GuidLookup,
   keepsGuid: (id: string) => boolean = () => true
 ): GUID {
   const own = keepsGuid(id) ? parseGuidOrNull(id) : null
@@ -64,7 +66,7 @@ export function assignVariableGuids(
   varIdToGuid: Map<string, GUID>,
   modeIdToGuid: Map<string, GUID>,
   assignedGuidValues: Set<string>,
-  nodeSourceGuidValues: Set<string>,
+  nodeSourceGuidValues: GuidLookup,
   keepsGuid?: (id: string) => boolean
 ): void {
   for (const [colId, col] of graph.variableCollections) {

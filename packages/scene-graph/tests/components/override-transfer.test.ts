@@ -4,14 +4,17 @@ import {
   assignmentOverrideField,
   createInstanceOverrideState,
   remapInstanceOverrideState,
+  setDescendantOverrides,
+  setInstanceOverride,
   variableModeOverrideField
 } from '@open-pencil/scene-graph/instances/overrides'
 
 test('override transfer remaps typed identities without rewriting equal text', () => {
   const state = createInstanceOverrideState()
-  state.self.set('componentId', 'source')
-  state.self.set('text', 'source')
-  state.descendants.set(
+  setInstanceOverride(state, 'instance', 'instance', 'componentId', 'source')
+  setInstanceOverride(state, 'instance', 'instance', 'text', 'source')
+  setDescendantOverrides(
+    state,
     'child',
     new Map<string, unknown>([
       ['sourceComponentId', 'source'],
@@ -43,8 +46,10 @@ test('override transfer remaps typed identities without rewriting equal text', (
 
 test('override transfer rejects colliding target mappings', () => {
   const state = createInstanceOverrideState()
-  state.descendants.set('a', new Map())
-  state.descendants.set('b', new Map())
+  state.descendants = new Map([
+    ['a', new Map()],
+    ['b', new Map()]
+  ])
   expect(() =>
     remapInstanceOverrideState(state, {
       node: () => 'same',
@@ -56,7 +61,8 @@ test('override transfer rejects colliding target mappings', () => {
 
 test('override transfer remaps the collection a mode override is keyed by', () => {
   const state = createInstanceOverrideState()
-  state.descendants.set(
+  setDescendantOverrides(
+    state,
     'child',
     new Map<string, unknown>([
       [variableModeOverrideField('sizes'), true],
@@ -75,7 +81,8 @@ test('override transfer remaps the collection a mode override is keyed by', () =
 
 test('override transfer remaps the property an assignment override is keyed by', () => {
   const state = createInstanceOverrideState()
-  state.descendants.set(
+  setDescendantOverrides(
+    state,
     'badge',
     new Map<string, unknown>([
       [assignmentOverrideField('label'), 'Bonus'],
@@ -94,7 +101,7 @@ test('override transfer remaps the property an assignment override is keyed by',
 
 test('override transfer remaps the collection of a self mode override', () => {
   const state = createInstanceOverrideState()
-  state.self.set(variableModeOverrideField('sizes'), true)
+  setInstanceOverride(state, 'instance', 'instance', variableModeOverrideField('sizes'), true)
   const result = remapInstanceOverrideState(state, {
     node: (id) => id,
     variable: (id) => id,
@@ -107,7 +114,8 @@ test('override transfer remaps the collection of a self mode override', () => {
 
 test('override transfer without a collection mapper keeps mode override keys', () => {
   const state = createInstanceOverrideState()
-  state.descendants.set(
+  setDescendantOverrides(
+    state,
     'child',
     new Map<string, unknown>([[variableModeOverrideField('sizes'), true]])
   )

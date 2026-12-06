@@ -1,4 +1,5 @@
 import { messageStores } from '@open-pencil/vue/i18n'
+import { nextFrame } from '@open-pencil/vue/shared/frame'
 
 import { downloadBlob } from '@/app/document/io/browser'
 import { isFileWriteRefused } from '@/app/document/io/capability'
@@ -71,6 +72,7 @@ export function createSaveActions({
   async function withProgress<T>(save: (progress: SaveProgress) => Promise<T>): Promise<T> {
     const progress = startSaveProgress()
     try {
+      await nextFrame()
       return await save(progress)
     } finally {
       progress.end()

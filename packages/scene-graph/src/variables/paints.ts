@@ -26,7 +26,7 @@ export interface AppliedColor {
   readonly modes: Readonly<Record<string, string | null>>
 }
 
-const appliedColors = new WeakMap<SceneNode, Map<string, AppliedColor>>()
+const appliedColors = new WeakMap<SceneNode, Record<string, AppliedColor>>()
 
 const PAINT_LISTS = ['fills', 'strokes'] as const
 
@@ -93,7 +93,7 @@ function staleApplied(
   color: Color,
   modes: Readonly<Record<string, string | null>>
 ): boolean {
-  const entry = appliedColors.get(node)?.get(bound.field)
+  const entry = appliedColors.get(node)?.[bound.field]
   if (entry?.variableId !== bound.variableId) return !sameColor(paintColor(paint), color)
   return !sameColor(entry.color, color) || !isEqual(entry.modes, modes)
 }
@@ -104,7 +104,7 @@ function staleApplied(
  */
 export function copyAppliedBoundPaints(source: SceneNode, copy: SceneNode): void {
   const entries = appliedColors.get(source)
-  if (entries) appliedColors.set(copy, new Map(entries))
+  if (entries) appliedColors.set(copy, { ...entries })
 }
 
 /** The colors copied layers' bindings last applied, by layer id, as a copy captured them. */
@@ -122,7 +122,7 @@ export function captureAppliedBoundPaints(
   for (const id of nodeIds) {
     const node = graph.nodes.get(id)
     const entries = node && appliedColors.get(node)
-    if (entries) captured.set(id, new Map(entries))
+    if (entries) captured.set(id, new Map(Object.entries(entries)))
   }
   return captured
 }
@@ -147,7 +147,7 @@ export function keepPastedBoundPaints(
       recordWrittenBoundPaints(graph, copy, { fills: copy.fills, strokes: copy.strokes })
       continue
     }
-    appliedColors.set(copy, new Map(entries))
+    appliedColors.set(copy, Object.fromEntries(entries))
     refresh(graph, copy, NONE_FORCED)
   }
 }
@@ -160,10 +160,10 @@ function recordApplied(
 ): void {
   let entries = appliedColors.get(node)
   if (!entries) {
-    entries = new Map()
+    entries = {}
     appliedColors.set(node, entries)
   }
-  entries.set(bound.field, { variableId: bound.variableId, color: { ...color }, modes })
+  entries[bound.field] = { variableId: bound.variableId, color: { ...color }, modes }
 }
 
 /** The variable's RGB at full alpha in the paint, and its alpha as the paint's opacity. */

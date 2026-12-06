@@ -12,11 +12,12 @@ import {
 } from '@open-pencil/kiwi/fig/container'
 import { decodeFigKiwiCanvas, parseFigKiwiContainer } from '@open-pencil/kiwi/fig/parse'
 import type { HeaderFields } from '@open-pencil/kiwi/schema-runtime'
+import { computeImageHashAsync } from '@open-pencil/scene-graph/images'
 import type { Color, Rect, Size } from '@open-pencil/scene-graph/primitives'
 
 import { figArchiveMetaSchema, type FigArchiveMetaJSON } from '../schema'
-import { isPNG } from '../thumbnail'
-import { readZipDirectory, zipEntryContents } from '../zip/directory'
+import { hasUsablePNGDimensions, isPNG } from '../thumbnail'
+import { readZipDirectory, zipEntryContents, type ZipEntry } from '../zip/directory'
 import { bytesStream, zipEntryMtime, zipStream, type ZipStreamEntry } from '../zip/stream'
 
 export interface FigImageEntry {
@@ -157,14 +158,18 @@ export function parseFigBuffer(
   }
 }
 
-/** A `.fig` file's parts with its Kiwi message still encoded, for copying records as bytes. */
-export interface FigArchiveParts {
+/** The encoded `canvas.fig` payload of a `.fig` archive. */
+export interface FigArchiveCanvasParts {
   schemaDeflated: Uint8Array
   /** The inflated Kiwi message. */
   dataRaw: Uint8Array
   figKiwiVersion: number
   /** A design file or a FigJam board, by the canvas's header. */
   kind: FigFileKind
+}
+
+/** The stored media and preview entries of a `.fig` archive. */
+export interface FigArchiveMedia {
   images: Array<[string, Uint8Array]>
   /** Video clips, kept so a patched archive still holds the clips its video paints name. */
   videos: Array<[string, Uint8Array]>
@@ -192,42 +197,101 @@ function canvasParts(canvasData: Uint8Array) {
   }
 }
 
-/**
- * A `.fig` file's parts, read through its ZIP directory: stored entries, as images are, stay views
- * of `buffer` rather than copies, so patching a large archive does not hold its images twice.
- */
-export function readFigArchiveParts(buffer: ArrayBuffer): FigArchiveParts {
-  const bytes = new Uint8Array(buffer)
-  const chunks = parseFigKiwiChunks(bytes)
-  if (chunks) {
-    const thumbnailPNG = chunks.slice(2).find(isPNG) ?? null
-    return { ...canvasParts(bytes), images: [], videos: [], thumbnailPNG, metaJSON: null }
-  }
+function zipFolderEntries(
+  bytes: Uint8Array,
+  entries: readonly ZipEntry[],
+  prefix: 'images/' | 'videos/'
+): Array<[string, Uint8Array]> {
+  return entries
+    .filter((entry) => entry.name.startsWith(prefix) && entry.name !== prefix)
+    .map((entry) => [entry.name.slice(prefix.length), zipEntryContents(bytes, entry)])
+}
+
+function readArchiveZipEntries(bytes: Uint8Array): ZipEntry[] {
   const entries = readZipDirectory(bytes)
   if (!entries) throw new Error('Not a .fig file: neither a ZIP archive nor a fig-kiwi container')
-  const byName = new Map(entries.map((entry) => [entry.name, entry]))
-  const contents = (name: string | null) => {
-    const entry = name === null ? undefined : byName.get(name)
-    return entry ? zipEntryContents(bytes, entry) : null
-  }
-  const canvasData = contents(canvasEntryName(entries.map((entry) => [entry.name, entry.size])))
-  if (!canvasData) {
+  return entries
+}
+
+function canvasPartsFromEntries(bytes: Uint8Array, entries: readonly ZipEntry[]) {
+  const name = canvasEntryName(entries.map((entry) => [entry.name, entry.size]))
+  const canvasEntry = name === null ? undefined : entries.find((entry) => entry.name === name)
+  if (!canvasEntry) {
     throw new Error(
       `No canvas data found in .fig file. Entries: ${entries.map((entry) => entry.name).join(', ')}`
     )
   }
-  const folder = (prefix: 'images/' | 'videos/'): Array<[string, Uint8Array]> =>
-    entries
-      .filter((entry) => entry.name.startsWith(prefix) && entry.name !== prefix)
-      .map((entry) => [entry.name.slice(prefix.length), zipEntryContents(bytes, entry)])
+  return canvasParts(zipEntryContents(bytes, canvasEntry))
+}
+
+function mediaFromEntries(bytes: Uint8Array, entries: readonly ZipEntry[]) {
+  const byName = new Map(entries.map((entry) => [entry.name, entry]))
+  const contents = (name: string) => {
+    const entry = byName.get(name)
+    return entry ? zipEntryContents(bytes, entry) : null
+  }
   const meta = contents('meta.json')
   return {
-    ...canvasParts(canvasData),
-    images: folder('images/'),
-    videos: folder('videos/'),
+    images: zipFolderEntries(bytes, entries, 'images/'),
+    videos: zipFolderEntries(bytes, entries, 'videos/'),
     thumbnailPNG: contents('thumbnail.png'),
     metaJSON: meta ? new TextDecoder().decode(meta) : null
   }
+}
+
+/** The `canvas.fig` payload of an archive, without scanning its media or metadata entries. */
+export function readFigArchiveCanvasParts(buffer: ArrayBuffer): FigArchiveCanvasParts {
+  const bytes = new Uint8Array(buffer)
+  if (parseFigKiwiChunks(bytes)) return canvasParts(bytes)
+  return canvasPartsFromEntries(bytes, readArchiveZipEntries(bytes))
+}
+
+/** Stored media and thumbnail entries of an archive, read from its ZIP directory as views. */
+export function readFigArchiveMedia(buffer: ArrayBuffer): FigArchiveMedia {
+  const bytes = new Uint8Array(buffer)
+  const chunks = parseFigKiwiChunks(bytes)
+  if (chunks) {
+    return {
+      images: [],
+      videos: [],
+      thumbnailPNG: chunks.slice(2).find(isPNG) ?? null,
+      metaJSON: null
+    }
+  }
+  return mediaFromEntries(bytes, readArchiveZipEntries(bytes))
+}
+
+/** Whether `thumbnailPNG` and `metaJSON` carry a real preview a patched save can keep as is. */
+export function hasReusableArchiveThumbnail(
+  thumbnailPNG: Uint8Array | null | undefined,
+  metaJSON: string | null | undefined
+): boolean {
+  if (!thumbnailPNG || !metaJSON) return false
+  return hasUsablePNGDimensions(thumbnailPNG) && readFigArchiveMeta(metaJSON).success
+}
+
+const archiveImagesVerified = new WeakMap<ArrayBuffer, Promise<boolean>>()
+
+/**
+ * Whether every image stored in `buffer` is named by the SHA-1 of its bytes, as Figma expects.
+ * Checked once per archive buffer, off the main thread when called from the archive worker.
+ */
+export function figArchiveImagesNamedForFigma(buffer: ArrayBuffer): Promise<boolean> {
+  let checked = archiveImagesVerified.get(buffer)
+  if (!checked) {
+    checked = (async () => {
+      const bytes = new Uint8Array(buffer)
+      if (parseFigKiwiChunks(bytes)) return true
+      const entries = readZipDirectory(bytes)
+      if (!entries) return true
+      for (const [name, data] of zipFolderEntries(bytes, entries, 'images/')) {
+        if ((await computeImageHashAsync(data)) !== name) return false
+      }
+      return true
+    })()
+    archiveImagesVerified.set(buffer, checked)
+  }
+  return checked
 }
 
 /** What an archive's `meta.json` records about the file and its `thumbnail.png`. */
@@ -275,6 +339,14 @@ export function readFigArchiveMeta(text: string) {
 /** Any `meta.json` object, its keys in the order they were written. */
 const storedMetaSchema = v.pipe(v.string(), v.parseJson(), v.record(v.string(), v.unknown()))
 
+/** `metaJSON` with its `file_name` set to `fileName`, keeping every other key; null if invalid. */
+export function renameFigArchiveMetaJSON(metaJSON: string, fileName: string): string | null {
+  const meta = v.safeParse(storedMetaSchema, metaJSON)
+  if (!meta.success || typeof meta.output.file_name !== 'string') return null
+  if (meta.output.file_name === fileName) return metaJSON
+  return JSON.stringify({ ...meta.output, file_name: fileName })
+}
+
 /**
  * The archive with its `meta.json` recording `fileName`, every other entry's bytes and every
  * other key of `meta.json` as they were, or the archive itself when it already records that name;
@@ -288,13 +360,11 @@ export function renameFigArchive(
   const entries = readZipDirectory(bytes)
   const metaEntry = entries?.find((entry) => entry.name === 'meta.json')
   if (!entries || !metaEntry) return null
-  const meta = v.safeParse(
-    storedMetaSchema,
-    new TextDecoder().decode(zipEntryContents(bytes, metaEntry))
-  )
-  if (!meta.success || typeof meta.output.file_name !== 'string') return null
-  if (meta.output.file_name === fileName) return bytesStream(bytes)
-  const renamed = new TextEncoder().encode(JSON.stringify({ ...meta.output, file_name: fileName }))
+  const currentText = new TextDecoder().decode(zipEntryContents(bytes, metaEntry))
+  const renamedText = renameFigArchiveMetaJSON(currentText, fileName)
+  if (renamedText === null) return null
+  if (renamedText === currentText) return bytesStream(bytes)
+  const renamed = new TextEncoder().encode(renamedText)
   return zipStream(
     entries.map((entry) =>
       entry === metaEntry

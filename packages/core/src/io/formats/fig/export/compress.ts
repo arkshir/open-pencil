@@ -32,6 +32,11 @@ export function setFigCanvasCompressor(compressor: FigCanvasCompressor | null): 
   hostCompressor = compressor
 }
 
+/** Whether a host-provided compressor (such as desktop's native Rust zstd) is installed. */
+export function hasHostFigCanvasCompressor(): boolean {
+  return hostCompressor !== null
+}
+
 /** The `fig-kiwi` container of the document data, compressed on this thread. */
 export async function buildFigCanvas(parts: FigCanvasParts): Promise<Uint8Array> {
   return buildFigKiwi(
