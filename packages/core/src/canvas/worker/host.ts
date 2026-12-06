@@ -4,9 +4,10 @@ import { toError } from '@open-pencil/std/errors'
 import { DEADLINE_MS, withDeadline } from '@open-pencil/std/timing'
 
 import { locateCanvasKitFile } from '#core/canvaskit'
-import { fontManager } from '#core/text/font/manager'
+import { fontManager, type FontManager } from '#core/text/font/manager'
 
 import { currentTimeOrigin } from './defaults'
+import { buildSetDocumentCommand, subscribeHostFontReplication } from './fonts'
 import { buildSetLiveImageTransfer, closeWorkerLiveImageFrame } from './live-images'
 import {
   createDefaultCanvasWorker,
@@ -28,6 +29,7 @@ import { captureWorkerGraphSnapshot } from './snapshot'
 export interface CanvasWorkerHostOptions {
   workerFactory?: CanvasWorkerFactory
   assets?: WorkerRuntimeAssets
+  fonts?: FontManager
   baseURL?: string
   bootstrapTimeoutMs?: number
   surfaceTimeoutMs?: number
@@ -112,6 +114,12 @@ export interface CanvasWorkerHost {
   bootstrap(signal?: AbortSignal): Promise<{ workerTimeOrigin: number }>
   getTimeOriginOffsetMs(): number | undefined
   syncDocument(documentId: string, graph: SceneGraph, documentRevision: number): void
+  updateBlockedNodes(
+    documentId: string,
+    documentRevision: number,
+    block: readonly string[],
+    unblock: readonly string[]
+  ): void
   disposeDocument(documentId: string): void
   attachSurface(params: WorkerAttachSurfaceParams): Promise<{ presentation: ColorProfile }>
   restoreSurface(params: WorkerRestoreSurfaceParams): Promise<{ presentation: ColorProfile }>
@@ -132,10 +140,10 @@ export interface CanvasWorkerHost {
   dispose(): void
 }
 
-function resolveDefaultAssets(baseURL?: string): WorkerRuntimeAssets {
+function resolveDefaultAssets(fonts: FontManager, baseURL?: string): WorkerRuntimeAssets {
   return {
     canvasKitURL: locateCanvasKitFile('canvaskit.wasm', baseURL),
-    bundledFontURLs: fontManager.bundledFontURLs(baseURL)
+    bundledFontURLs: fonts.bundledFontURLs(baseURL)
   }
 }
 
@@ -146,11 +154,13 @@ function eventToError(event: ErrorEvent, fallback: string): Error {
 /** Creates a framework-neutral host client that speaks the validated canvas worker protocol. */
 export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): CanvasWorkerHost {
   const workerFactory: CanvasWorkerFactory = options.workerFactory ?? createDefaultCanvasWorker
+  const fonts = options.fonts ?? fontManager
   const bootstrapTimeoutMs = options.bootstrapTimeoutMs ?? DEADLINE_MS.request
   const surfaceTimeoutMs = options.surfaceTimeoutMs ?? DEADLINE_MS.request
   const getTimeOrigin = options.getTimeOrigin ?? currentTimeOrigin
 
   let endpoint: CanvasWorkerEndpoint | null = null
+  let stopFontReplication: (() => void) | null = null
   let nextRequestId = 1
   let timeOriginOffsetMs: number | undefined
   let disposed = false
@@ -178,6 +188,8 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
   }
 
   function closeEndpoint(): void {
+    stopFontReplication?.()
+    stopFontReplication = null
     if (!endpoint) return
     const active = endpoint
     endpoint = null
@@ -224,11 +236,15 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
     const pending = bootstrapRequests.get(requestId)
     if (!pending) return
     bootstrapRequests.delete(requestId)
-    if ('error' in outcome) pending.deferred.reject(new Error(outcome.error))
-    else {
-      timeOriginOffsetMs = pending.command.mainTimeOrigin - outcome.value.workerTimeOrigin
-      pending.deferred.resolve(outcome.value)
+    if ('error' in outcome) {
+      pending.deferred.reject(new Error(outcome.error))
+      return
     }
+    timeOriginOffsetMs = pending.command.mainTimeOrigin - outcome.value.workerTimeOrigin
+    if (!disposed && endpoint && !stopFontReplication) {
+      stopFontReplication = subscribeHostFontReplication(fonts, postCommand)
+    }
+    pending.deferred.resolve(outcome.value)
   }
 
   function dispatchEvent(event: WorkerEvent): void {
@@ -306,7 +322,7 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
     const active = ensureEndpoint()
     const requestId = nextRequestId++
     const deferred = createDeferred<{ workerTimeOrigin: number }>()
-    const assets = options.assets ?? resolveDefaultAssets(options.baseURL)
+    const assets = options.assets ?? resolveDefaultAssets(fonts, options.baseURL)
     const command: Extract<WorkerCommand, { type: 'bootstrap' }> = {
       type: 'bootstrap',
       requestId,
@@ -350,7 +366,25 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
 
   function syncDocument(documentId: string, graph: SceneGraph, documentRevision: number): void {
     const { snapshot, transfer } = captureWorkerGraphSnapshot(graph)
-    postCommand({ type: 'set-document', documentId, documentRevision, snapshot }, transfer)
+    postCommand(
+      buildSetDocumentCommand(fonts, documentId, graph, documentRevision, snapshot),
+      transfer
+    )
+  }
+
+  function updateBlockedNodes(
+    documentId: string,
+    documentRevision: number,
+    block: readonly string[],
+    unblock: readonly string[]
+  ): void {
+    postCommand({
+      type: 'update-blocked-nodes',
+      documentId,
+      documentRevision,
+      block: [...block],
+      unblock: [...unblock]
+    })
   }
 
   function disposeDocument(documentId: string): void {
@@ -540,6 +574,7 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
     bootstrap,
     getTimeOriginOffsetMs: () => timeOriginOffsetMs,
     syncDocument,
+    updateBlockedNodes,
     disposeDocument,
     attachSurface,
     restoreSurface,

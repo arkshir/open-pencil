@@ -3,8 +3,9 @@ import type { ColorProfile } from '@open-pencil/scene-graph'
 
 import type { SkiaRenderer } from '#core/canvas/renderer/skia'
 import { getCanvasKit, setCanvasKitLocator } from '#core/canvaskit'
-import { fontManager } from '#core/text/font/manager'
+import { fontManager, type FontManager } from '#core/text/font/manager'
 
+import { configureWorkerFonts } from './fonts'
 import { createWorkerLiveImageStore, type WorkerLiveImageStore } from './live-images'
 import { createWorkerTransientPreviewStore, type WorkerTransientPreviewStore } from './previews'
 import type {
@@ -82,16 +83,13 @@ export function createWorkerSurfaceRecord(
 const HEADLESS_FRAME_DELAY_MS = 0
 
 /** Loads CanvasKit inside the render worker with forwarded URLs and online font fetches disabled. */
-export function defaultLoadCanvasKit(assets: WorkerRuntimeAssets): Promise<CanvasKit> {
+export function defaultLoadCanvasKit(
+  assets: WorkerRuntimeAssets,
+  fonts: FontManager = fontManager
+): Promise<CanvasKit> {
   setCanvasKitLocator(() => assets.canvasKitURL)
-  fontManager.setBundledFontLocator((file) => assets.bundledFontURLs[file] ?? `/${file}`)
   // Font discovery and online fetches stay on the main thread; the worker only loads forwarded assets.
-  fontManager.setOnlineFontProviders({
-    google: false,
-    fontsource: false,
-    bunny: false,
-    fontshare: false
-  })
+  configureWorkerFonts(fonts, assets.bundledFontURLs)
   return getCanvasKit()
 }
 

@@ -13,11 +13,13 @@ import type { ViewportTransform } from '@open-pencil/core/geometry'
 import { sleep } from '@open-pencil/std/timing'
 import { asDouble } from '@open-pencil/test-support/doubles'
 
+import { createCanvasSurfaceManager } from '#vue/canvas/surface/lifecycle'
 import { createPresentationReporter } from '#vue/canvas/surface/presented'
 import {
   createWorkerCanvasSurface,
   shouldUseCanvasWorker
 } from '#vue/canvas/surface/worker-surface'
+import { messageStores, setLocale } from '#vue/i18n'
 
 /** Brief turn wait so queued worker microtasks flush before assertions. */
 const WORKER_TURN_MS = 10
@@ -421,6 +423,95 @@ describe('useCanvas worker mode selection and fault fallback', () => {
       expect(worker.received.some((cmd) => cmd.type === 'restore-surface')).toBe(true)
 
       surface.destroy()
+    })
+  })
+
+  test('forwards localized stickyPlaceholder and connectorLabelPlaceholder on init, mid-attach, and locale switches', async () => {
+    await withMockCanvasGlobals(async ({ createCanvas }) => {
+      setLocale('en')
+      await sleep(WORKER_TURN_MS)
+      const initialMessages = messageStores.editor.get()
+
+      const editor = createEditor()
+      const { canvas } = createCanvas(true)
+      const attachGate: { release: () => void } = { release: noop }
+      const worker = createScriptedEndpoint((command, send) => {
+        if (command.type === 'bootstrap') {
+          send({ type: 'bootstrap-ready', requestId: command.requestId, workerTimeOrigin: 0 })
+        } else if (command.type === 'attach-surface') {
+          attachGate.release = () =>
+            send({
+              type: 'surface-ready',
+              requestId: command.requestId,
+              surfaceId: command.surfaceId,
+              presentation: 'srgb'
+            })
+        }
+      })
+
+      const manager = createCanvasSurfaceManager({
+        editor,
+        canvasRef: { value: canvas },
+        options: { layer: 'scene', workerFactory: () => worker.endpoint },
+        getCanvasKit: () => null,
+        isDestroyed: () => false,
+        shouldShowRulers: () => false
+      })
+
+      try {
+        const startPromise = manager.startWorker(canvas)
+        await sleep(WORKER_TURN_MS)
+
+        const attach = worker.received.find((cmd) => cmd.type === 'attach-surface')
+        expect(attach?.type).toBe('attach-surface')
+        if (attach?.type === 'attach-surface') {
+          expect(attach.placeholders).toEqual({
+            stickyPlaceholder: initialMessages.stickyPlaceholder,
+            connectorLabelPlaceholder: initialMessages.connectorLabelPlaceholder
+          })
+        }
+
+        // Switch locale while attach-surface is still awaiting surface-ready.
+        setLocale('fr')
+        await sleep(WORKER_TURN_MS)
+        const frMessages = messageStores.editor.get()
+        expect(frMessages.stickyPlaceholder).not.toBe(initialMessages.stickyPlaceholder)
+
+        attachGate.release()
+        expect(await startPromise).toBe('started')
+
+        const afterAttach = worker.received.findLast((cmd) => cmd.type === 'set-placeholders')
+        expect(afterAttach?.type).toBe('set-placeholders')
+        if (afterAttach?.type === 'set-placeholders') {
+          expect(afterAttach.placeholders).toEqual({
+            stickyPlaceholder: frMessages.stickyPlaceholder,
+            connectorLabelPlaceholder: frMessages.connectorLabelPlaceholder
+          })
+        }
+        expect(editor.canvasRenderers[0]?.connectorLabelPlaceholder).toBe(
+          frMessages.connectorLabelPlaceholder
+        )
+
+        // Switch locale again while active — must forward updated strings immediately.
+        setLocale('es')
+        await sleep(WORKER_TURN_MS)
+        const esMessages = messageStores.editor.get()
+        const afterEs = worker.received.findLast((cmd) => cmd.type === 'set-placeholders')
+        expect(afterEs?.type).toBe('set-placeholders')
+        if (afterEs?.type === 'set-placeholders') {
+          expect(afterEs.placeholders).toEqual({
+            stickyPlaceholder: esMessages.stickyPlaceholder,
+            connectorLabelPlaceholder: esMessages.connectorLabelPlaceholder
+          })
+        }
+        expect(editor.canvasRenderers[0]?.connectorLabelPlaceholder).toBe(
+          esMessages.connectorLabelPlaceholder
+        )
+      } finally {
+        manager.destroy()
+        setLocale('en')
+        await sleep(WORKER_TURN_MS)
+      }
     })
   })
 })

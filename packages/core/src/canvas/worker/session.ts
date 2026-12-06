@@ -3,6 +3,7 @@ import type { ColorProfile, SceneGraph } from '@open-pencil/scene-graph'
 import type { TransientCanvasPreview } from '#core/canvas/renderer/transient-previews'
 import type { Editor } from '#core/editor'
 import type { EditorState } from '#core/editor/types'
+import { fontManager, type FontManager } from '#core/text/font/manager'
 
 import type {
   CanvasWorkerHost,
@@ -27,6 +28,7 @@ export interface WorkerSceneControllerOptions {
   editor: Editor
   documentId: string
   surfaceId: string
+  fonts?: FontManager
   getRenderState?: () => EditorState
   shouldShowRulers: () => boolean
   tracksSceneSettlement?: boolean
@@ -73,6 +75,7 @@ export function createWorkerSceneController(
   options: WorkerSceneControllerOptions
 ): WorkerSceneController {
   const { host, editor, documentId, surfaceId, shouldShowRulers } = options
+  const fonts = options.fonts ?? fontManager
   const ownsDocument = options.ownsDocument ?? true
 
   let documentRevision = 0
@@ -154,6 +157,25 @@ export function createWorkerSceneController(
     if (isGraphOutOfSync()) remoteRenderer.markPending()
   })
 
+  function forwardBlockedNodes(
+    graph: SceneGraph,
+    block: readonly string[],
+    unblock: readonly string[]
+  ): void {
+    if (disposed || graph !== editor.graph || documentRevision === 0) return
+    documentRevision++
+    remoteRenderer.markRevisionSent(documentRevision)
+    host.updateBlockedNodes(documentId, documentRevision, block, unblock)
+  }
+
+  const stopNodesBlocked = fonts.onNodesBlocked((graph, nodeIds) => {
+    forwardBlockedNodes(graph, nodeIds, [])
+  })
+
+  const stopNodesUnblocked = fonts.onNodesUnblocked((graph, nodeIds) => {
+    forwardBlockedNodes(graph, [], nodeIds)
+  })
+
   const stopSurfaceEvents = host.onSurfaceEvent(surfaceId, {
     onFrameAck(ack) {
       if (disposed || !attached || released) return
@@ -204,6 +226,9 @@ export function createWorkerSceneController(
   async function restore(
     params: Omit<WorkerRestoreSurfaceParams, 'surfaceId'>
   ): Promise<{ presentation: ColorProfile }> {
+    if (params.placeholders) {
+      remoteRenderer.connectorLabelPlaceholder = params.placeholders.connectorLabelPlaceholder
+    }
     const result = await host.restoreSurface({
       ...params,
       surfaceId
@@ -303,6 +328,8 @@ export function createWorkerSceneController(
     disposed = true
     stopGraphReplaced()
     stopRenderRequested()
+    stopNodesBlocked()
+    stopNodesUnblocked()
     stopSurfaceEvents()
     if (attached) {
       attached = false

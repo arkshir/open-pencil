@@ -76,6 +76,17 @@ export function createWorkerCanvasSurface({
   let lastHeight = 1
   let lastDpr = 1
 
+  function syncLatestPlaceholders(target: WorkerSceneController, sent: WorkerPlaceholders): void {
+    const latest = getPlaceholders()
+    if (
+      latest.stickyPlaceholder === sent.stickyPlaceholder &&
+      latest.connectorLabelPlaceholder === sent.connectorLabelPlaceholder
+    ) {
+      return
+    }
+    target.setPlaceholders(latest)
+  }
+
   function teardown() {
     active = false
     pendingResize = false
@@ -99,7 +110,8 @@ export function createWorkerCanvasSurface({
     nextController: WorkerSceneController,
     resolved: ColorProfile,
     colorSpace: ColorProfile,
-    wideGamut: boolean
+    wideGamut: boolean,
+    placeholders: WorkerPlaceholders
   ) {
     reportPresentation(resolved)
     if (options?.layer !== 'overlays' && !editor.hasShaderRasterizer()) {
@@ -110,6 +122,7 @@ export function createWorkerCanvasSurface({
     if (released) {
       nextController.release()
     } else {
+      syncLatestPlaceholders(nextController, placeholders)
       canvas.dataset.ready = '1'
       flushDriftAfterMount(canvas, colorSpace, wideGamut)
     }
@@ -235,7 +248,14 @@ export function createWorkerCanvasSurface({
         teardown()
         return 'aborted'
       }
-      completeAttach(canvas, nextController, result.presentation, attachColorSpace, attachWideGamut)
+      completeAttach(
+        canvas,
+        nextController,
+        result.presentation,
+        attachColorSpace,
+        attachWideGamut,
+        placeholders
+      )
       return 'started'
     } catch (error) {
       reportPresentation(null)
@@ -311,6 +331,7 @@ export function createWorkerCanvasSurface({
     lastDpr = measured.dpr
     const restoreColorSpace = editor.graph.documentColorSpace
     const restoreWideGamut = isWideGamutDisplay()
+    const placeholders = getPlaceholders()
     try {
       const result = await controller.restore({
         width: measured.width,
@@ -318,11 +339,12 @@ export function createWorkerCanvasSurface({
         dpr: measured.dpr,
         documentColorSpace: restoreColorSpace,
         wideGamutDisplay: restoreWideGamut,
-        placeholders: getPlaceholders(),
+        placeholders,
         memory: getTileMemory()
       })
       if (!isLive()) return false
       lastSuspended = false
+      syncLatestPlaceholders(controller, placeholders)
       presentation = result.presentation
       options?.onPresentation?.(result.presentation)
       canvas.dataset.ready = '1'
