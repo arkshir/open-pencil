@@ -4,7 +4,7 @@ import type { Ref } from 'vue'
 
 import type { CanvasKit } from '@open-pencil/canvaskit'
 import type { Editor } from '@open-pencil/core'
-import { SkiaRenderer } from '@open-pencil/core/canvas'
+import { createImagePreviewDecoder, SkiaRenderer } from '@open-pencil/core/canvas'
 import type { ColorProfile } from '@open-pencil/scene-graph'
 
 import { supportsWideGamutPresentation } from '#vue/canvas/surface/color-space'
@@ -15,7 +15,6 @@ import {
   type CanvasGLContext,
   type CanvasGLHandle
 } from '#vue/canvas/surface/gl-surface'
-import { createImagePreviewDecoder } from '#vue/canvas/surface/image-preview'
 import { useCanvasKitLoader } from '#vue/canvas/surface/kit-loader'
 import { createCanvasOriginTracker } from '#vue/canvas/surface/origin'
 import { createPresentationReporter } from '#vue/canvas/surface/presented'

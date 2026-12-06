@@ -116,11 +116,12 @@ export function currentTimeOrigin(): number {
 }
 
 /** Whether `renderer` still has visible, background, or queued tile rasterization work. */
-export function hasPendingTileWork(renderer: SkiaRenderer): boolean {
+export function hasPendingTileWork(renderer: SkiaRenderer, interactive = false): boolean {
   return (
-    renderer.tiledScenePending ||
-    renderer.tiledSceneBackgroundPending ||
-    renderer.tiledScene.hasPendingWork()
+    !interactive &&
+    (renderer.tiledScenePending ||
+      renderer.tiledSceneBackgroundPending ||
+      renderer.tiledScene.hasPendingWork())
   )
 }
 

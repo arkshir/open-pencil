@@ -5,6 +5,7 @@ import type { Editor } from '#core/editor'
 import type { EditorState } from '#core/editor/types'
 import { fontManager, type FontManager } from '#core/text/font/manager'
 
+import { trackWorkerGraphDeltas, type WorkerGraphDeltaTracker } from './deltas'
 import type {
   CanvasWorkerHost,
   WorkerAttachSurfaceParams,
@@ -81,8 +82,7 @@ export function createWorkerSceneController(
   let documentRevision = 0
   let frameSequence = 0
   let lastSyncedGraph: SceneGraph | null = null
-  let lastSyncedSceneVersion = -1
-  let lastSyncedPreviewVersion = -1
+  let deltaTracker: WorkerGraphDeltaTracker | null = null
   let hasSurface = false
   let attached = false
   let released = false
@@ -115,6 +115,12 @@ export function createWorkerSceneController(
     onProfilerVisibilityChange: (visible) => {
       if (attached && !disposed) host.setProfilerVisible(surfaceId, visible)
     },
+    onForgetImage: (hash) => {
+      deltaTracker?.markForgottenImage(hash)
+    },
+    onRedrawNode: (nodeId) => {
+      deltaTracker?.markRedrawNode(nodeId)
+    },
     onTransientPreviewSet: syncPreviewToWorker,
     onTransientPreviewDelete: (id) => {
       if (attached && !released && !disposed) host.deleteTransientPreview(surfaceId, id)
@@ -126,20 +132,48 @@ export function createWorkerSceneController(
 
   function syncSnapshotNow(): void {
     if (disposed) return
+    deltaTracker?.stop()
+    deltaTracker = null
     documentRevision++
-    lastSyncedGraph = editor.graph
-    lastSyncedSceneVersion = editor.state.sceneVersion
-    lastSyncedPreviewVersion = editor.graph.positionPreviewVersion
+    const graph = editor.graph
+    lastSyncedGraph = graph
     remoteRenderer.markRevisionSent(documentRevision)
-    host.syncDocument(documentId, editor.graph, documentRevision)
+    host.syncDocument(documentId, graph, documentRevision)
+    deltaTracker = trackWorkerGraphDeltas(
+      graph,
+      ({ delta, transfer }) => {
+        if (disposed || editor.graph !== graph) return
+        documentRevision++
+        remoteRenderer.markRevisionSent(documentRevision)
+        host.applyDocumentDelta(documentId, documentRevision, delta, transfer)
+      },
+      {
+        onDirty: () => {
+          if (!disposed && attached && !released) remoteRenderer.markPending()
+        }
+      }
+    )
   }
 
-  function isGraphOutOfSync(): boolean {
-    return (
-      editor.graph !== lastSyncedGraph ||
-      editor.state.sceneVersion !== lastSyncedSceneVersion ||
-      editor.graph.positionPreviewVersion !== lastSyncedPreviewVersion
-    )
+  function flushDocumentSync(): void {
+    if (disposed) return
+    if (editor.graph !== lastSyncedGraph) {
+      syncSnapshotNow()
+      return
+    }
+    deltaTracker?.flush()
+  }
+
+  function scheduleSettingsSync(): void {
+    if (disposed || (!hasSurface && documentRevision === 0)) return
+    if (editor.graph !== lastSyncedGraph) {
+      if (attached && !released) remoteRenderer.markPending()
+      return
+    }
+    if (deltaTracker?.hasPendingChanges()) {
+      if (attached && !released) remoteRenderer.markPending()
+      deltaTracker.schedule()
+    }
   }
 
   const stopGraphReplaced = editor.onEditorEvent('graph:replaced', () => {
@@ -152,9 +186,26 @@ export function createWorkerSceneController(
     syncSnapshotNow()
   })
 
+  const stopColorSpaceChanged = editor.onEditorEvent(
+    'document:color-space-changed',
+    scheduleSettingsSync
+  )
+  const stopKindChanged = editor.onEditorEvent('document:kind-changed', scheduleSettingsSync)
+  const stopLibrariesChanged = editor.onEditorEvent(
+    'document:libraries-changed',
+    scheduleSettingsSync
+  )
+
   const stopRenderRequested = editor.onEditorEvent('render:requested', () => {
     if (disposed || !attached || released) return
-    if (isGraphOutOfSync()) remoteRenderer.markPending()
+    if (editor.graph !== lastSyncedGraph) {
+      remoteRenderer.markPending()
+      return
+    }
+    if (deltaTracker?.hasPendingChanges()) {
+      remoteRenderer.markPending()
+      deltaTracker.schedule()
+    }
   })
 
   function forwardBlockedNodes(
@@ -239,7 +290,7 @@ export function createWorkerSceneController(
     }
     attached = true
     released = false
-    if (isGraphOutOfSync()) syncSnapshotNow()
+    flushDocumentSync()
     resyncActivePreviews()
     editor.addRemoteCanvasRenderer(remoteRenderer)
     if (options.ensureLocalRenderer !== false && !editor.renderer) {
@@ -260,7 +311,7 @@ export function createWorkerSceneController(
     suspended?: boolean
   ): void {
     if (disposed || !attached || released) return
-    if (isGraphOutOfSync()) syncSnapshotNow()
+    flushDocumentSync()
     const view = options.getRenderState?.() ?? editor.state
     const state = captureWorkerRenderState(view, {
       viewportWidth,
@@ -326,7 +377,12 @@ export function createWorkerSceneController(
   function dispose(): void {
     if (disposed) return
     disposed = true
+    deltaTracker?.stop()
+    deltaTracker = null
     stopGraphReplaced()
+    stopColorSpaceChanged()
+    stopKindChanged()
+    stopLibrariesChanged()
     stopRenderRequested()
     stopNodesBlocked()
     stopNodesUnblocked()

@@ -1,6 +1,7 @@
 import type { CanvasKit } from '@open-pencil/canvaskit'
 import { errorMessage } from '@open-pencil/std/errors'
 
+import type { ImagePreviewDecoder } from '#core/canvas/images/previews'
 import { SkiaRenderer } from '#core/canvas/renderer/skia'
 import { previewSeconds } from '#core/editor/views/preview'
 import { fontManager, type FontManager } from '#core/text/font/manager'
@@ -16,7 +17,9 @@ import {
   hasPendingTileWork,
   type WorkerSurfaceRecord
 } from './defaults'
+import { applyDocumentDeltaToSurfaces } from './deltas'
 import { createWorkerFontSync, placeholdersEqual, type WorkerFontDocumentLike } from './fonts'
+import { installWorkerImagePreviewDecoder } from './images'
 import { closeWorkerLiveImageFrame } from './live-images'
 import { hasActivePreviewMotion } from './motion'
 import {
@@ -45,6 +48,7 @@ import {
 export interface CanvasWorkerRuntimeOptions {
   surfaceAllocator?: WorkerSurfaceAllocator
   loadCanvasKit?: (assets: WorkerRuntimeAssets) => Promise<CanvasKit>
+  createImagePreviewDecoder?: () => ImagePreviewDecoder | null
   fonts?: FontManager
   scheduleFrame?: (callback: () => void) => number
   cancelFrame?: (handle: number) => void
@@ -152,7 +156,7 @@ export function createCanvasWorkerRuntime(
       const activeMotion = hasActivePreviewMotion(doc.graph, editorState, frameNow)
       if (shouldEmitFrameAck(record.lastAck, ack, wasDirty || activeMotion)) post(ack)
       record.lastAck = ack
-      if (hasPendingTileWork(renderer) || activeMotion) {
+      if (hasPendingTileWork(renderer, pending.state.interactive) || activeMotion) {
         requestSurfaceFrame(record)
       }
     } catch (error) {
@@ -219,6 +223,11 @@ export function createCanvasWorkerRuntime(
     }
 
     const renderer = new SkiaRenderer(ck, allocated.surface, allocated.glContext)
+    const wakePreview = () => {
+      record.dirty = true
+      requestSurfaceFrame(record)
+    }
+    installWorkerImagePreviewDecoder(renderer, wakePreview, options.createImagePreviewDecoder)
     renderer.presentationColorSpace = allocated.presentation
     renderer.tracksSceneSettlement = true
     applyPlaceholders(renderer, record.placeholders)
@@ -393,7 +402,8 @@ export function createCanvasWorkerRuntime(
     if (record.suspended) cancelSurfaceFrame(record)
     else if (
       record.dirty ||
-      (record.renderer && hasPendingTileWork(record.renderer)) ||
+      (record.renderer &&
+        hasPendingTileWork(record.renderer, record.latestRender?.state.interactive)) ||
       isPreviewAnimating(record)
     ) {
       requestSurfaceFrame(record)
@@ -462,22 +472,43 @@ export function createCanvasWorkerRuntime(
     }
   }
 
+  function handleDocumentCommand(command: WorkerCommand): boolean {
+    switch (command.type) {
+      case 'set-document':
+        handleSetDocument(command)
+        return true
+      case 'apply-delta':
+        applyDocumentDeltaToSurfaces(
+          documents.get(command.documentId),
+          surfaces.values(),
+          command,
+          requestSurfaceFrame
+        )
+        return true
+      case 'dispose-document':
+        documents.delete(command.documentId)
+        return true
+      default:
+        return false
+    }
+  }
+
   function handleReleaseSurface(surfaceId: string): void {
     const record = activeSurface(surfaceId)
     if (record) unmountSurface(record)
   }
 
   function handleCommand(command: WorkerCommand): void {
-    if (fontSync.handleCommand(command) || handleSurfaceDynamicCommand(command)) return
+    if (
+      handleDocumentCommand(command) ||
+      fontSync.handleCommand(command) ||
+      handleSurfaceDynamicCommand(command)
+    ) {
+      return
+    }
     switch (command.type) {
       case 'bootstrap':
         void handleBootstrap(command.requestId, command.assets, command.mainTimeOrigin)
-        return
-      case 'set-document':
-        handleSetDocument(command)
-        return
-      case 'dispose-document':
-        documents.delete(command.documentId)
         return
       case 'attach-surface':
         handleAttachSurface(command)

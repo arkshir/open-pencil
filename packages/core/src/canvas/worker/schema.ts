@@ -17,24 +17,29 @@ const nonNegativeNumberSchema = v.pipe(v.number(), v.finite(), v.minValue(0))
 const nonNegativeIntSchema = v.pipe(v.number(), v.integer(), v.minValue(0))
 const positiveIntSchema = v.pipe(v.number(), v.integer(), v.gtValue(0))
 
-const sceneNodeEntrySchema = v.tuple([
-  v.string(),
-  v.custom<SceneNode>((value) => isRecord(value) && typeof value.id === 'string')
-])
+const sceneNodeSchema = v.custom<SceneNode>(
+  (value) => isRecord(value) && typeof value.id === 'string'
+)
+
+const sceneNodeChangesSchema = v.custom<Partial<SceneNode>>((value) => isRecord(value))
+
+const sceneNodeEntrySchema = v.tuple([v.string(), sceneNodeSchema])
 
 const uint8ArraySchema = v.custom<Uint8Array>((value) => value instanceof Uint8Array)
 
 const imageEntrySchema = v.tuple([v.string(), uint8ArraySchema])
 
-const variableEntrySchema = v.tuple([
-  v.string(),
-  v.custom<Variable>((value) => isRecord(value) && typeof value.id === 'string')
-])
+const variableSchema = v.custom<Variable>(
+  (value) => isRecord(value) && typeof value.id === 'string'
+)
 
-const variableCollectionEntrySchema = v.tuple([
-  v.string(),
-  v.custom<VariableCollection>((value) => isRecord(value) && typeof value.id === 'string')
-])
+const variableEntrySchema = v.tuple([v.string(), variableSchema])
+
+const variableCollectionSchema = v.custom<VariableCollection>(
+  (value) => isRecord(value) && typeof value.id === 'string'
+)
+
+const variableCollectionEntrySchema = v.tuple([v.string(), variableCollectionSchema])
 
 const enabledLibraryEntrySchema = v.tuple([
   v.string(),
@@ -215,6 +220,49 @@ export const workerPlaceholdersSchema = v.object({
   connectorLabelPlaceholder: v.nullable(v.string())
 })
 
+const documentSettingsSchema = v.object({
+  colorSpace: colorProfileSchema,
+  kind: documentKindSchema,
+  libraries: v.array(enabledLibraryEntrySchema)
+})
+
+/** Committed node upsert carried inside a {@link workerGraphDeltaSchema} batch. */
+export const workerNodeUpsertSchema = v.object({
+  node: sceneNodeSchema,
+  changedKeys: v.optional(v.array(v.string())),
+  directMutation: v.optional(v.boolean())
+})
+
+/** Transient live-preview update (`node:previewUpdated`) preserving preview cache invalidation. */
+export const workerNodePreviewUpdateSchema = v.object({
+  id: v.string(),
+  changes: sceneNodeChangesSchema,
+  absent: v.optional(v.array(v.string())),
+  editedFields: v.optional(v.array(v.string()))
+})
+
+/** Structural change notification requiring boolean, pattern, and chunk-topology invalidation. */
+export const workerStructureInvalidationSchema = v.object({
+  nodeId: v.string(),
+  parentId: v.nullable(v.string())
+})
+
+/** Incremental `SceneGraph` delta batch posted between full snapshots. */
+export const workerGraphDeltaSchema = v.object({
+  nodes: v.array(workerNodeUpsertSchema),
+  previews: v.array(workerNodePreviewUpdateSchema),
+  removed: v.array(v.string()),
+  structural: v.array(workerStructureInvalidationSchema),
+  redrawNodes: v.array(v.string()),
+  variables: v.array(v.tuple([v.string(), v.nullable(variableSchema)])),
+  collections: v.array(v.tuple([v.string(), v.nullable(variableCollectionSchema)])),
+  images: v.array(imageEntrySchema),
+  removedImages: v.array(v.string()),
+  forgottenImages: v.array(v.string()),
+  settings: v.optional(documentSettingsSchema),
+  positionPreviewVersion: v.optional(nonNegativeIntSchema)
+})
+
 /** Portable `SceneGraph` snapshot transferred on attach and `graph:replaced`. */
 export const workerGraphSnapshotSchema = v.object({
   rootId: v.string(),
@@ -295,6 +343,12 @@ export const workerCommandSchema = v.variant('type', [
     documentRevision: nonNegativeIntSchema,
     block: v.array(v.string()),
     unblock: v.array(v.string())
+  }),
+  v.object({
+    type: v.literal('apply-delta'),
+    documentId: v.string(),
+    documentRevision: nonNegativeIntSchema,
+    delta: workerGraphDeltaSchema
   }),
   v.object({
     type: v.literal('dispose-document'),
