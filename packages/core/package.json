@@ -79,6 +79,11 @@
       "import": "./dist/canvas/index.js",
       "default": "./dist/canvas/index.js"
     },
+    "./canvas/worker": {
+      "types": "./dist/canvas/worker/index.d.ts",
+      "import": "./dist/canvas/worker/index.js",
+      "default": "./dist/canvas/worker/index.js"
+    },
     "./design-jsx": {
       "types": "./dist/design-jsx/index.d.ts",
       "import": "./dist/design-jsx/index.js",

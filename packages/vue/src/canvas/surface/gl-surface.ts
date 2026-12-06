@@ -98,21 +98,26 @@ function rememberWrittenStyle(canvas: HTMLCanvasElement): void {
   if (pinned) pinnedStyles.set(canvas, { own: pinned.own, written: inlineStyle(canvas) })
 }
 
+/** Whole-pixel layout and target bitmap dimensions measured without mutating `canvas.width`/`height`. */
+export interface MeasuredCanvasLayout {
+  origin: Vector
+  width: number
+  height: number
+  dpr: number
+  pixelWidth: number
+  pixelHeight: number
+}
+
 /**
- * Sizes the canvas bitmap to the content box the page's CSS gives it, pinned to whole CSS pixels
- * as Figma pins its canvas. A panel sized in percent leaves the box at a fraction of a pixel, and
- * the browser shows a canvas at whole pixels, so its bitmap was stretched by one device pixel
- * across the width, softening every line. The canvas moves under a pixel to the nearest whole
- * one through its margins; pointers map from its box, so they follow. Under a transform, where no
- * snap holds, the canvas takes its layout size rounded and stays where it is. A flex container
- * that centres the canvas moves it by half a margin change, so there the snap can stay a quarter
- * pixel off. Returns where the content box now starts on screen.
+ * Measures the canvas's content box, pins its inline CSS size and margins to whole CSS pixels, and
+ * notifies viewport resize listeners without writing `canvas.width` or `canvas.height` (which
+ * throws `InvalidStateError` once `transferControlToOffscreen()` has run).
  */
-export function sizeCanvas(
+export function measureAndPinCanvas(
   canvas: HTMLCanvasElement,
   editor: Editor,
   onViewportResize?: (width: number, height: number) => void
-): Vector {
+): MeasuredCanvasLayout {
   const dpr = IS_BROWSER ? window.devicePixelRatio || 1 : 1
   restoreOwnStyle(canvas)
   const box = canvas.getBoundingClientRect()
@@ -146,8 +151,8 @@ export function sizeCanvas(
       ? Math.round(outerHeight - inset.top - inset.bottom)
       : Math.round(box.bottom - inset.bottom) - top
   )
-  canvas.width = Math.round(width * dpr)
-  canvas.height = Math.round(height * dpr)
+  const pixelWidth = Math.max(1, Math.round(width * dpr))
+  const pixelHeight = Math.max(1, Math.round(height * dpr))
   canvas.style.width = `${borderBox ? width + inset.left + inset.right : width}px`
   canvas.style.height = `${borderBox ? height + inset.top + inset.bottom : height}px`
   // The margins the page resolves, such as auto for a centred canvas, plus the snap. A translate
@@ -159,7 +164,22 @@ export function sizeCanvas(
   rememberWrittenStyle(canvas)
   if (onViewportResize) onViewportResize(width, height)
   else editor.setViewportSize(width, height)
-  return { x: left, y: top }
+  return { origin: { x: left, y: top }, width, height, dpr, pixelWidth, pixelHeight }
+}
+
+/**
+ * Sizes the canvas bitmap to the content box the page's CSS gives it, pinned to whole CSS pixels
+ * as Figma pins its canvas. Returns where the content box now starts on screen.
+ */
+export function sizeCanvas(
+  canvas: HTMLCanvasElement,
+  editor: Editor,
+  onViewportResize?: (width: number, height: number) => void
+): Vector {
+  const measured = measureAndPinCanvas(canvas, editor, onViewportResize)
+  canvas.width = measured.pixelWidth
+  canvas.height = measured.pixelHeight
+  return measured.origin
 }
 
 export function makeGLSurface(

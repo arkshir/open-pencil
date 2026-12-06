@@ -1,6 +1,7 @@
 import { IS_BROWSER } from '@/constants'
 
 export type CollaborationTransportMode = 'default' | 'test'
+export type CanvasWorkerConfigMode = 'auto' | 'on' | 'off'
 
 export interface AppRuntimeConfig {
   test: boolean
@@ -12,6 +13,12 @@ export interface AppRuntimeConfig {
   showMinimap: boolean
   collaborationTransport: CollaborationTransportMode
   collaborationRelayURL: string | null
+  canvasWorker: CanvasWorkerConfigMode
+}
+
+function parseCanvasWorkerMode(value: string | null): CanvasWorkerConfigMode {
+  if (value === 'on' || value === 'off') return value
+  return 'auto'
 }
 
 export function parseAppRuntimeConfig(search: string): AppRuntimeConfig {
@@ -24,7 +31,8 @@ export function parseAppRuntimeConfig(search: string): AppRuntimeConfig {
     showRulers: !params.has('no-rulers'),
     showMinimap: !params.has('test') || params.has('minimap'),
     collaborationTransport: params.get('collabTransport') === 'test' ? 'test' : 'default',
-    collaborationRelayURL: params.get('collabRelay')
+    collaborationRelayURL: params.get('collabRelay'),
+    canvasWorker: parseCanvasWorkerMode(params.get('canvasWorker'))
   }
 }
 

@@ -1,0 +1,71 @@
+import * as v from 'valibot'
+
+import {
+  workerCommandSchema,
+  workerEventSchema,
+  type workerCanvasViewSchema,
+  type workerGraphSnapshotSchema,
+  type workerPlaceholdersSchema,
+  type workerRenderStateSchema,
+  type workerRuntimeAssetsSchema,
+  type workerTileMemorySchema
+} from './schema'
+
+export type WorkerRuntimeAssets = v.InferOutput<typeof workerRuntimeAssetsSchema>
+export type WorkerCanvasView = v.InferOutput<typeof workerCanvasViewSchema>
+export type WorkerTileMemory = v.InferOutput<typeof workerTileMemorySchema>
+export type WorkerPlaceholders = v.InferOutput<typeof workerPlaceholdersSchema>
+export type WorkerGraphSnapshot = v.InferOutput<typeof workerGraphSnapshotSchema>
+export type WorkerRenderState = v.InferOutput<typeof workerRenderStateSchema>
+export type WorkerCommand = v.InferOutput<typeof workerCommandSchema>
+export type WorkerEvent = v.InferOutput<typeof workerEventSchema>
+export type WorkerFrameAck = Extract<WorkerEvent, { type: 'frame-ack' }>
+
+/**
+ * Minimal bidirectional message endpoint satisfied by `Worker`, `MessagePort`, and in-memory
+ * loopback test ports.
+ */
+export interface CanvasWorkerEndpoint {
+  postMessage(message: unknown, transfer?: Transferable[]): void
+  onmessage: ((event: MessageEvent<unknown>) => void) | null
+  onmessageerror?: ((event: MessageEvent<unknown>) => void) | null
+  onerror?: ((event: ErrorEvent) => void) | null
+  start?(): void
+  close?(): void
+  terminate?(): void
+}
+
+/** Injectable factory producing the transport endpoint for a canvas render worker. */
+export type CanvasWorkerFactory = () => CanvasWorkerEndpoint
+
+/** Validates an untrusted message received by the canvas render worker. */
+export function parseWorkerCommand(data: unknown): WorkerCommand | null {
+  const result = v.safeParse(workerCommandSchema, data)
+  return result.success ? result.output : null
+}
+
+/** Validates an untrusted message received from the canvas render worker. */
+export function parseWorkerEvent(data: unknown): WorkerEvent | null {
+  const result = v.safeParse(workerEventSchema, data)
+  return result.success ? result.output : null
+}
+
+/** Whether this runtime exposes both module `Worker` and `OffscreenCanvas`. */
+export function supportsCanvasWorker(): boolean {
+  return typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined'
+}
+
+/** Whether `canvas` can transfer rendering control to an `OffscreenCanvas` worker. */
+export function canTransferCanvas(
+  canvas: { transferControlToOffscreen?: unknown } | null | undefined
+): boolean {
+  return supportsCanvasWorker() && typeof canvas?.transferControlToOffscreen === 'function'
+}
+
+/** Starts the default module Web Worker via a relative `.js` URL so Vite, Bun, and `dist/` agree. */
+export function createDefaultCanvasWorker(): Worker {
+  if (typeof Worker === 'undefined') {
+    throw new TypeError('Canvas render workers are unavailable')
+  }
+  return new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
+}

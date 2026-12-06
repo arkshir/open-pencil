@@ -1,17 +1,15 @@
 import { useDevicePixelRatio, useResizeObserver } from '@vueuse/core'
 import { watch, type Ref } from 'vue'
 
-import type { CanvasKit } from '@open-pencil/canvaskit'
-
 type ResizeObserverOptions = {
   canvasRef: Ref<HTMLCanvasElement | null>
-  getCanvasKitValue: () => CanvasKit | null
+  isReady: () => boolean
   resizeCanvas: (canvas: HTMLCanvasElement) => void
 }
 
 export function useCanvasResizeObserver({
   canvasRef,
-  getCanvasKitValue,
+  isReady,
   resizeCanvas
 }: ResizeObserverOptions) {
   let resizeRaf = 0
@@ -22,7 +20,7 @@ export function useCanvasResizeObserver({
 
   function scheduleResize() {
     const canvas = canvasRef.value
-    if (!canvas || !getCanvasKitValue() || resizeRaf) return
+    if (!canvas || !isReady() || resizeRaf) return
     resizeRaf = requestAnimationFrame(() => {
       resizeRaf = 0
       resizeCanvas(canvas)

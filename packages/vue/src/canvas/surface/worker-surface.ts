@@ -1,0 +1,294 @@
+import type { Editor, RenderVersions } from '@open-pencil/core'
+import {
+  canTransferCanvas,
+  createCanvasWorkerHost,
+  createWorkerSceneController,
+  type CanvasWorkerHost,
+  type WorkerPlaceholders,
+  type WorkerSceneController,
+  type WorkerTileMemory
+} from '@open-pencil/core/canvas/worker'
+import type { ColorProfile } from '@open-pencil/scene-graph'
+import type { Vector } from '@open-pencil/scene-graph/primitives'
+import { randomHex } from '@open-pencil/std/random'
+
+import { supportsWideGamutPresentation } from '#vue/canvas/surface/color-space'
+import { measureAndPinCanvas } from '#vue/canvas/surface/gl-surface'
+import type { PresentingRenderer } from '#vue/canvas/surface/presented'
+import { createShaderRasterizer } from '#vue/canvas/surface/shader/rasterizer'
+import type { UseCanvasOptions } from '#vue/canvas/surface/types'
+import { nextFrame } from '#vue/shared/frame'
+
+/** Outcome of attempting to start a canvas element on the Web Worker path. */
+export type WorkerSurfaceStartOutcome = 'started' | 'fallback' | 'aborted'
+
+/** Decides whether `useCanvas` should attempt Web Worker rendering for `options`. */
+export function shouldUseCanvasWorker(
+  options: Pick<UseCanvasOptions, 'layer' | 'preserveDrawingBuffer' | 'worker'> | undefined
+): boolean {
+  const mode = options?.worker ?? 'auto'
+  if (mode === 'off') return false
+  if (mode === 'always') return true
+  return options?.layer === 'scene' && !options.preserveDrawingBuffer
+}
+
+function currentBaseURL(): string | undefined {
+  return typeof location === 'undefined' ? undefined : location.href
+}
+
+/** Manages one worker-backed `OffscreenCanvas` surface beside the main-thread fallback. */
+export function createWorkerCanvasSurface({
+  editor,
+  options,
+  isDestroyed,
+  shouldShowRulers,
+  placeOrigin,
+  reportPresented,
+  getPlaceholders,
+  getTileMemory,
+  ensureLocalRenderer = true
+}: {
+  editor: Editor
+  options: UseCanvasOptions | undefined
+  isDestroyed: () => boolean
+  shouldShowRulers: () => boolean
+  placeOrigin: (origin: Vector) => void
+  reportPresented: (renderer: PresentingRenderer, ackedVersions?: RenderVersions) => void
+  getPlaceholders: () => WorkerPlaceholders
+  getTileMemory: () => WorkerTileMemory
+  ensureLocalRenderer?: boolean
+}) {
+  let host: CanvasWorkerHost | null = null
+  let controller: WorkerSceneController | null = null
+  let stopWorkerErrors: (() => void) | null = null
+  let presentation: ColorProfile | null = null
+  let transferred = false
+  let active = false
+  let released = false
+  let lastWidth = 1
+  let lastHeight = 1
+  let lastDpr = 1
+
+  function teardown() {
+    active = false
+    stopWorkerErrors?.()
+    stopWorkerErrors = null
+    controller?.dispose()
+    controller = null
+    host?.dispose()
+    host = null
+  }
+
+  async function start(canvas: HTMLCanvasElement): Promise<WorkerSurfaceStartOutcome> {
+    if (!shouldUseCanvasWorker(options) || !canTransferCanvas(canvas)) {
+      return 'fallback'
+    }
+
+    const candidateHost = createCanvasWorkerHost({
+      workerFactory: options?.workerFactory,
+      baseURL: currentBaseURL()
+    })
+
+    // Probe capability and worker CanvasKit boot BEFORE permanently transferring `<canvas>`.
+    try {
+      await candidateHost.bootstrap()
+    } catch {
+      candidateHost.dispose()
+      return isDestroyed() ? 'aborted' : 'fallback'
+    }
+
+    if (isDestroyed()) {
+      candidateHost.dispose()
+      return 'aborted'
+    }
+
+    await nextFrame()
+    if (isDestroyed()) {
+      candidateHost.dispose()
+      return 'aborted'
+    }
+
+    const measured = measureAndPinCanvas(canvas, editor, options?.onViewportResize)
+    placeOrigin(measured.origin)
+    lastWidth = measured.width
+    lastHeight = measured.height
+    lastDpr = measured.dpr
+
+    let offscreen: OffscreenCanvas
+    try {
+      offscreen = canvas.transferControlToOffscreen()
+    } catch {
+      candidateHost.dispose()
+      return 'fallback'
+    }
+
+    transferred = true
+    canvas.dataset.renderThread = 'worker'
+    host = candidateHost
+
+    const documentId = `doc-${randomHex(8)}`
+    const surfaceId = `surface-${randomHex(8)}`
+    const placeholders = getPlaceholders()
+    const nextController = createWorkerSceneController({
+      host: candidateHost,
+      editor,
+      documentId,
+      surfaceId,
+      getRenderState: options?.getRenderState,
+      shouldShowRulers,
+      tracksSceneSettlement: options?.layer !== 'overlays',
+      connectorLabelPlaceholder: placeholders.connectorLabelPlaceholder,
+      ensureLocalRenderer,
+      onFrameAck(ack, remoteRenderer) {
+        if (isDestroyed() || !active || released) return
+        options?.onFrame?.(ack.drawnView)
+        reportPresented(remoteRenderer, {
+          renderVersion: ack.renderVersion,
+          sceneVersion: ack.sceneVersion
+        })
+      },
+      onPresentation(nextPresentation) {
+        if (isDestroyed()) return
+        presentation = nextPresentation
+        options?.onPresentation?.(nextPresentation)
+      }
+    })
+    controller = nextController
+    stopWorkerErrors = candidateHost.onWorkerError((error) => {
+      if (isDestroyed()) return
+      if (!active) return
+      canvas.dataset.surfaceError = 'webgl'
+      teardown()
+      options?.onFailed?.(error)
+    })
+
+    nextController.syncInitialDocument()
+
+    try {
+      const result = await nextController.attach({
+        canvas: offscreen,
+        width: measured.pixelWidth,
+        height: measured.pixelHeight,
+        dpr: measured.dpr,
+        documentColorSpace: editor.graph.documentColorSpace,
+        wideGamutDisplay: supportsWideGamutPresentation(),
+        placeholders,
+        memory: getTileMemory()
+      })
+      if (isDestroyed()) {
+        teardown()
+        return 'aborted'
+      }
+      presentation = result.presentation
+      options?.onPresentation?.(result.presentation)
+      if (options?.layer !== 'overlays' && !editor.hasShaderRasterizer()) {
+        editor.setShaderRasterizer(createShaderRasterizer())
+      }
+      active = true
+      if (released) {
+        nextController.release()
+      } else {
+        canvas.dataset.ready = '1'
+      }
+      return 'started'
+    } catch (error) {
+      canvas.dataset.surfaceError = 'webgl'
+      teardown()
+      throw error
+    }
+  }
+
+  function renderNow() {
+    if (!controller || !active || released || isDestroyed()) return
+    controller.sendFrame(lastWidth, lastHeight, lastDpr, options?.shouldSuspendRender?.() === true)
+  }
+
+  function resize(canvas: HTMLCanvasElement) {
+    if (!controller || !active || released || isDestroyed()) return
+    const measured = measureAndPinCanvas(canvas, editor, options?.onViewportResize)
+    placeOrigin(measured.origin)
+    lastWidth = measured.width
+    lastHeight = measured.height
+    lastDpr = measured.dpr
+    controller.resize({
+      width: measured.pixelWidth,
+      height: measured.pixelHeight,
+      dpr: measured.dpr,
+      documentColorSpace: editor.graph.documentColorSpace,
+      wideGamutDisplay: supportsWideGamutPresentation()
+    })
+    renderNow()
+  }
+
+  function setSuspended(suspended: boolean) {
+    if (!controller || !active || released || isDestroyed()) return
+    controller.setSuspended(suspended)
+  }
+
+  function setTileMemory(memory: WorkerTileMemory) {
+    if (!controller || !active || released || isDestroyed()) return
+    controller.setTileMemory(memory)
+  }
+
+  function setPlaceholders(placeholders: WorkerPlaceholders) {
+    if (!controller || !active || isDestroyed()) return
+    controller.setPlaceholders(placeholders)
+  }
+
+  function release(canvas: HTMLCanvasElement | null) {
+    if (released) return
+    released = true
+    controller?.release()
+    if (canvas) delete canvas.dataset.ready
+  }
+
+  const isLive = () => !isDestroyed() && !released && active
+
+  async function restore(canvas: HTMLCanvasElement): Promise<boolean> {
+    if (!released) return false
+    released = false
+    if (!controller || !isLive()) return false
+    const measured = measureAndPinCanvas(canvas, editor, options?.onViewportResize)
+    placeOrigin(measured.origin)
+    lastWidth = measured.width
+    lastHeight = measured.height
+    lastDpr = measured.dpr
+    try {
+      const result = await controller.restore({
+        width: measured.pixelWidth,
+        height: measured.pixelHeight,
+        dpr: measured.dpr,
+        documentColorSpace: editor.graph.documentColorSpace,
+        wideGamutDisplay: supportsWideGamutPresentation(),
+        placeholders: getPlaceholders(),
+        memory: getTileMemory()
+      })
+      if (!isLive()) return false
+      presentation = result.presentation
+      options?.onPresentation?.(result.presentation)
+      canvas.dataset.ready = '1'
+      return true
+    } catch (error) {
+      if (!isDestroyed()) {
+        canvas.dataset.surfaceError = 'webgl'
+        options?.onFailed?.(error)
+      }
+      return false
+    }
+  }
+
+  return {
+    start,
+    renderNow,
+    resize,
+    setSuspended,
+    setTileMemory,
+    setPlaceholders,
+    release,
+    restore,
+    destroy: teardown,
+    isActive: () => active,
+    isTransferred: () => transferred,
+    getPresentation: () => presentation
+  }
+}

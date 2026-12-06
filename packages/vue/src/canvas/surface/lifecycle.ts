@@ -23,6 +23,7 @@ import { createCanvasRenderLoop } from '#vue/canvas/surface/render-loop'
 import { useCanvasResizeObserver } from '#vue/canvas/surface/resize-observer'
 import { createShaderRasterizer } from '#vue/canvas/surface/shader/rasterizer'
 import type { UseCanvasOptions } from '#vue/canvas/surface/types'
+import { createWorkerCanvasSurface } from '#vue/canvas/surface/worker-surface'
 import { messageStores } from '#vue/i18n'
 
 /**
@@ -84,14 +85,32 @@ export function createCanvasSurfaceManager({
       return
     }
     ;({ stickyPlaceholder, connectorLabelPlaceholder } = messages)
+    if (workerSurface.isActive()) {
+      workerSurface.setPlaceholders(currentPlaceholders())
+      return
+    }
     if (!state.renderer) return
     showPlaceholders(state.renderer)
     editor.requestRender()
   })
 
+  function currentPlaceholders() {
+    return {
+      stickyPlaceholder: showsStickyPlaceholder ? stickyPlaceholder : null,
+      connectorLabelPlaceholder
+    }
+  }
+
   function showPlaceholders(renderer: SkiaRenderer) {
     renderer.connectorLabelPlaceholder = connectorLabelPlaceholder
     if (showsStickyPlaceholder) renderer.stickyPlaceholder = stickyPlaceholder
+  }
+
+  function currentTileMemory() {
+    return {
+      deviceBytes: reportedDeviceMemory(),
+      hidden: document.visibilityState === 'hidden'
+    }
   }
 
   /**
@@ -99,10 +118,12 @@ export function createCanvasSurfaceManager({
    * reports it, and only what the canvas showed last while the page is hidden.
    */
   function applyTileMemory() {
-    state.renderer?.tiledScene.setMemory({
-      deviceBytes: reportedDeviceMemory(),
-      hidden: document.visibilityState === 'hidden'
-    })
+    const memory = currentTileMemory()
+    if (workerSurface.isActive()) {
+      workerSurface.setTileMemory(memory)
+      return
+    }
+    state.renderer?.tiledScene.setMemory(memory)
   }
 
   /** Releases the Skia context and the WebGL context CanvasKit registered for this canvas. */
@@ -121,6 +142,7 @@ export function createCanvasSurfaceManager({
   ): boolean {
     const ck = getCanvasKit()
     if (!ck) return false
+    canvas.dataset.renderThread = 'main'
 
     if (state.renderer) editor.removeCanvasRenderer(state.renderer)
     state.renderer?.destroy()
@@ -175,6 +197,17 @@ export function createCanvasSurfaceManager({
 
   const reportPresented = createPresentationReporter(editor, options)
 
+  const workerSurface = createWorkerCanvasSurface({
+    editor,
+    options,
+    isDestroyed,
+    shouldShowRulers,
+    placeOrigin: (point) => origin.place(point),
+    reportPresented,
+    getPlaceholders: currentPlaceholders,
+    getTileMemory: currentTileMemory
+  })
+
   /** UI floating over the canvas this frame, which edge-pinned overlays avoid. */
   function overlayObstacles() {
     return options?.getOverlayObstacles?.() ?? []
@@ -186,7 +219,13 @@ export function createCanvasSurfaceManager({
   }
 
   function renderNow() {
-    if (!state.renderer || isDestroyed()) return
+    if (isDestroyed()) return
+    if (workerSurface.isActive()) {
+      workerSurface.renderNow()
+      renderLoop.markRendered()
+      return
+    }
+    if (!state.renderer) return
     state.renderer.overlayObstacles = overlayObstacles()
     const view = options?.getRenderState?.() ?? editor.state
     state.renderer.renderFromEditorState(
@@ -210,11 +249,16 @@ export function createCanvasSurfaceManager({
   const renderLoop = createCanvasRenderLoop(editor, renderNow, {
     layer: options?.layer,
     getRenderState: options?.getRenderState,
-    shouldSuspendRender: options?.shouldSuspendRender
+    shouldSuspendRender: options?.shouldSuspendRender,
+    onSuspendedChange: (suspended) => workerSurface.setSuspended(suspended)
   })
 
   function resizeCanvas(canvas: HTMLCanvasElement) {
     if (released) return
+    if (workerSurface.isTransferred()) {
+      workerSurface.resize(canvas)
+      return
+    }
     const ck = getCanvasKit()
     if (!ck || !state.renderer) {
       createSurface(canvas)
@@ -254,7 +298,14 @@ export function createCanvasSurfaceManager({
     if (isDestroyed()) return
     const canvas = canvasRef.value
     if (!canvas) return
-    if (wantsWideGamut() === (state.presentation === 'display-p3')) return
+    const currentPresentation = workerSurface.isTransferred()
+      ? workerSurface.getPresentation()
+      : state.presentation
+    if (wantsWideGamut() === (currentPresentation === 'display-p3')) return
+    if (workerSurface.isTransferred()) {
+      workerSurface.resize(canvas)
+      return
+    }
     createSurface(canvas, { reloadFonts: true })
   }
 
@@ -274,6 +325,10 @@ export function createCanvasSurfaceManager({
   function release() {
     if (released) return
     released = true
+    if (workerSurface.isTransferred()) {
+      workerSurface.release(canvasRef.value)
+      return
+    }
     if (state.renderer) editor.removeCanvasRenderer(state.renderer)
     state.renderer?.destroy()
     state.renderer = null
@@ -285,6 +340,13 @@ export function createCanvasSurfaceManager({
   function restore(canvas: HTMLCanvasElement) {
     if (!released) return
     released = false
+    if (workerSurface.isTransferred()) {
+      void workerSurface.restore(canvas).then((restored) => {
+        if (restored && !isDestroyed()) renderLoop.markDirty()
+        return undefined
+      })
+      return
+    }
     if (createSurface(canvas, { reloadFonts: true })) renderLoop.markDirty()
   }
 
@@ -293,12 +355,15 @@ export function createCanvasSurfaceManager({
     stopPresentationRefresh()
     stopColorSpaceRefresh()
     renderLoop.pause()
+    workerSurface.destroy()
     if (state.renderer) editor.removeCanvasRenderer(state.renderer)
     state.renderer?.destroy()
     releaseGLContext()
   }
 
   return {
+    startWorker: workerSurface.start,
+    isWorkerActive: workerSurface.isActive,
     createSurface,
     resizeCanvas,
     renderNow,
@@ -308,7 +373,8 @@ export function createCanvasSurfaceManager({
     markDirty: () => renderLoop.markDirty(),
     applyTileMemory,
     getRenderer: () => state.renderer,
-    getPresentation: () => state.presentation
+    getPresentation: () =>
+      workerSurface.isActive() ? workerSurface.getPresentation() : state.presentation
   }
 }
 
@@ -333,6 +399,7 @@ export function useCanvasSurfaceLifecycle({
     canvasRef,
     lifecycle,
     setCanvasKit,
+    startWorker: surface.startWorker,
     createSurface: surface.createSurface,
     loadFonts: () => surface.getRenderer()?.loadFonts(surface.renderNow),
     renderNow: surface.renderNow,
@@ -342,7 +409,7 @@ export function useCanvasSurfaceLifecycle({
 
   const { cancelResize } = useCanvasResizeObserver({
     canvasRef,
-    getCanvasKitValue,
+    isReady: () => getCanvasKitValue() !== null || surface.isWorkerActive(),
     resizeCanvas: surface.resizeCanvas
   })
 

@@ -488,6 +488,9 @@
     },
     {
       "files": [
+        "packages/core/src/canvas/worker/host.ts",
+        "packages/core/src/canvas/worker/runtime.ts",
+        "packages/core/src/canvas/worker/worker.ts",
         "packages/core/src/io/formats/fig/export/index.ts",
         "packages/core/src/io/formats/fig/export/worker.ts",
         "packages/core/src/kiwi/fig/parse/worker.ts",

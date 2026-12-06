@@ -1,0 +1,270 @@
+import type { ColorProfile, SceneGraph } from '@open-pencil/scene-graph'
+
+import type { Editor } from '#core/editor'
+import type { EditorState } from '#core/editor/types'
+
+import type {
+  CanvasWorkerHost,
+  WorkerAttachSurfaceParams,
+  WorkerResizeSurfaceParams,
+  WorkerRestoreSurfaceParams
+} from './host'
+import type { WorkerFrameAck, WorkerPlaceholders, WorkerTileMemory } from './protocol'
+import { createRemoteSceneRenderer, type RemoteSceneRendererHandle } from './remote-renderer'
+import { captureWorkerRenderState } from './snapshot'
+
+/** Options for {@link createWorkerSceneController}. */
+export interface WorkerSceneControllerOptions {
+  host: CanvasWorkerHost
+  editor: Editor
+  documentId: string
+  surfaceId: string
+  getRenderState?: () => EditorState
+  shouldShowRulers: () => boolean
+  tracksSceneSettlement?: boolean
+  connectorLabelPlaceholder?: string | null
+  /** Calls `editor.ensureLocalRenderer()` after attach when no local renderer is present. */
+  ensureLocalRenderer?: boolean
+  /** Disposes `documentId` in the worker on teardown (set `false` for shared ref-counted mirrors). */
+  ownsDocument?: boolean
+  onFrameAck?: (ack: WorkerFrameAck, renderer: RemoteSceneRendererHandle) => void
+  onPresentation?: (presentation: ColorProfile | null) => void
+  onError?: (error: Error) => void
+}
+
+/** Connects an `Editor` instance to a single surface on a {@link CanvasWorkerHost}. */
+export interface WorkerSceneController {
+  readonly remoteRenderer: RemoteSceneRendererHandle
+  syncInitialDocument(): void
+  attach(
+    params: Omit<WorkerAttachSurfaceParams, 'surfaceId' | 'documentId'>
+  ): Promise<{ presentation: ColorProfile }>
+  restore(
+    params: Omit<WorkerRestoreSurfaceParams, 'surfaceId'>
+  ): Promise<{ presentation: ColorProfile }>
+  resize(params: Omit<WorkerResizeSurfaceParams, 'surfaceId'>): void
+  sendFrame(viewportWidth: number, viewportHeight: number, dpr: number, suspended?: boolean): void
+  setSuspended(suspended: boolean): void
+  setTileMemory(memory: WorkerTileMemory): void
+  setPlaceholders(placeholders: WorkerPlaceholders): void
+  release(): void
+  dispose(): void
+}
+
+/**
+ * Coordinates snapshot syncing, `graph:replaced` full resync, remote renderer registration,
+ * revision/frame-sequence accounting, and stale-ack filtering for one worker-backed scene surface.
+ */
+export function createWorkerSceneController(
+  options: WorkerSceneControllerOptions
+): WorkerSceneController {
+  const { host, editor, documentId, surfaceId, shouldShowRulers } = options
+  const ownsDocument = options.ownsDocument ?? true
+
+  let documentRevision = 0
+  let frameSequence = 0
+  let lastSyncedGraph: SceneGraph | null = null
+  let lastSyncedSceneVersion = -1
+  let lastSyncedPreviewVersion = -1
+  let hasSurface = false
+  let attached = false
+  let released = false
+  let disposed = false
+
+  const remoteRenderer = createRemoteSceneRenderer({
+    surfaceId,
+    tracksSceneSettlement: options.tracksSceneSettlement ?? true,
+    connectorLabelPlaceholder: options.connectorLabelPlaceholder ?? null,
+    onProfilerVisibilityChange: (visible) => {
+      if (attached && !disposed) host.setProfilerVisible(surfaceId, visible)
+    }
+  })
+
+  function syncSnapshotNow(): void {
+    if (disposed) return
+    documentRevision++
+    lastSyncedGraph = editor.graph
+    lastSyncedSceneVersion = editor.state.sceneVersion
+    lastSyncedPreviewVersion = editor.graph.positionPreviewVersion
+    remoteRenderer.markRevisionSent(documentRevision)
+    host.syncDocument(documentId, editor.graph, documentRevision)
+  }
+
+  function isGraphOutOfSync(): boolean {
+    return (
+      editor.graph !== lastSyncedGraph ||
+      editor.state.sceneVersion !== lastSyncedSceneVersion ||
+      editor.graph.positionPreviewVersion !== lastSyncedPreviewVersion
+    )
+  }
+
+  const stopGraphReplaced = editor.onEditorEvent('graph:replaced', () => {
+    if (disposed || (!hasSurface && documentRevision === 0)) return
+    syncSnapshotNow()
+  })
+
+  const stopRenderRequested = editor.onEditorEvent('render:requested', () => {
+    if (disposed || !attached || released) return
+    if (isGraphOutOfSync()) remoteRenderer.markPending()
+  })
+
+  const stopSurfaceEvents = host.onSurfaceEvent(surfaceId, {
+    onFrameAck(ack) {
+      if (disposed || !attached || released) return
+      if (!remoteRenderer.applyFrameAck(ack)) return
+      options.onFrameAck?.(ack, remoteRenderer)
+    },
+    onPresentation(presentation) {
+      if (disposed) return
+      options.onPresentation?.(presentation)
+    },
+    onError(error) {
+      if (disposed) return
+      options.onError?.(error)
+    }
+  })
+
+  function syncInitialDocument(): void {
+    syncSnapshotNow()
+  }
+
+  async function attach(
+    params: Omit<WorkerAttachSurfaceParams, 'surfaceId' | 'documentId'>
+  ): Promise<{ presentation: ColorProfile }> {
+    if (documentRevision === 0) syncSnapshotNow()
+    const result = await host.attachSurface({
+      ...params,
+      surfaceId,
+      documentId
+    })
+    if (disposed) {
+      host.detachSurface(surfaceId)
+      return result
+    }
+    hasSurface = true
+    attached = true
+    released = false
+    editor.addRemoteCanvasRenderer(remoteRenderer)
+    if (options.ensureLocalRenderer !== false && !editor.renderer) {
+      void editor.ensureLocalRenderer().catch(() => undefined)
+    }
+    return result
+  }
+
+  async function restore(
+    params: Omit<WorkerRestoreSurfaceParams, 'surfaceId'>
+  ): Promise<{ presentation: ColorProfile }> {
+    const result = await host.restoreSurface({
+      ...params,
+      surfaceId
+    })
+    if (disposed) {
+      host.detachSurface(surfaceId)
+      return result
+    }
+    attached = true
+    released = false
+    if (isGraphOutOfSync()) syncSnapshotNow()
+    editor.addRemoteCanvasRenderer(remoteRenderer)
+    if (options.ensureLocalRenderer !== false && !editor.renderer) {
+      void editor.ensureLocalRenderer().catch(() => undefined)
+    }
+    return result
+  }
+
+  function resize(params: Omit<WorkerResizeSurfaceParams, 'surfaceId'>): void {
+    if (disposed || !attached || released) return
+    host.resizeSurface({ ...params, surfaceId })
+  }
+
+  function sendFrame(
+    viewportWidth: number,
+    viewportHeight: number,
+    dpr: number,
+    suspended?: boolean
+  ): void {
+    if (disposed || !attached || released) return
+    if (isGraphOutOfSync()) syncSnapshotNow()
+    const view = options.getRenderState?.() ?? editor.state
+    const state = captureWorkerRenderState(view, {
+      viewportWidth,
+      viewportHeight,
+      dpr,
+      showRulers: shouldShowRulers(),
+      interactive: editor.isInteractiveEditing()
+    })
+    frameSequence++
+    remoteRenderer.markFrameSent({
+      documentRevision,
+      frameSequence,
+      navigationGeneration: state.navigation.generation,
+      pageId: state.currentPageId
+    })
+    host.render({
+      surfaceId,
+      documentRevision,
+      frameSequence,
+      state,
+      suspended
+    })
+  }
+
+  function setSuspended(suspended: boolean): void {
+    if (disposed || !attached || released) return
+    host.setSuspended(surfaceId, suspended)
+  }
+
+  function setTileMemory(memory: WorkerTileMemory): void {
+    if (disposed || !attached || released) return
+    host.setTileMemory(surfaceId, memory)
+  }
+
+  function setPlaceholders(placeholders: WorkerPlaceholders): void {
+    remoteRenderer.connectorLabelPlaceholder = placeholders.connectorLabelPlaceholder
+    if (disposed || !attached || released) return
+    host.setPlaceholders(surfaceId, placeholders)
+  }
+
+  function release(): void {
+    if (disposed || !hasSurface || released) return
+    released = true
+    attached = false
+    editor.removeRemoteCanvasRenderer(remoteRenderer)
+    remoteRenderer.reset()
+    host.releaseSurface(surfaceId)
+  }
+
+  function dispose(): void {
+    if (disposed) return
+    disposed = true
+    stopGraphReplaced()
+    stopRenderRequested()
+    stopSurfaceEvents()
+    if (attached) {
+      attached = false
+      editor.removeRemoteCanvasRenderer(remoteRenderer)
+    }
+    remoteRenderer.reset()
+    if (hasSurface) {
+      hasSurface = false
+      host.detachSurface(surfaceId)
+    }
+    if (ownsDocument && documentRevision > 0) {
+      host.disposeDocument(documentId)
+    }
+  }
+
+  return {
+    remoteRenderer,
+    syncInitialDocument,
+    attach,
+    restore,
+    resize,
+    sendFrame,
+    setSuspended,
+    setTileMemory,
+    setPlaceholders,
+    release,
+    dispose
+  }
+}

@@ -21,6 +21,11 @@ export function openPencil(options: OpenPencilPluginOptions = {}): Plugin {
   const inject = options.inject ?? true
   return {
     name: 'open-pencil:assets',
+    // Core's canvas render worker is a `{ type: 'module' }` worker whose WASM dependencies
+    // (such as HarfBuzz) use top-level `await`, which Vite's default `'iife'` worker format rejects.
+    config() {
+      return { worker: { format: 'es' } }
+    },
     // The module is pre-bundled like the rest of Core, so it sets the locators on the copy of
     // Core the app imports; Vite's pre-bundling keeps its `?url` imports for its asset handling.
     transformIndexHtml: {

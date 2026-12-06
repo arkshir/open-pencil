@@ -114,8 +114,12 @@ function canvasReady() {
   detachCanvas ??= store.preparationController.attachCanvas()
 }
 
+const SCENE_WORKER_MODES = { on: 'always', off: 'off', auto: 'auto' } as const
+const sceneWorkerMode = SCENE_WORKER_MODES[appRuntimeConfig.canvasWorker]
+
 useCanvas(sceneCanvasRef, store, {
   layer: 'scene',
+  worker: sceneWorkerMode,
   onFrame: (view) => {
     drawnView.value = view
   },

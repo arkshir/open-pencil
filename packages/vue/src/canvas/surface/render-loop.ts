@@ -6,6 +6,7 @@ type RenderLoopOptions = {
   layer?: CanvasRenderLayer
   getRenderState?: () => EditorState
   shouldSuspendRender?: () => boolean
+  onSuspendedChange?: (suspended: boolean) => void
 }
 
 type EditorRenderScheduler = {
@@ -64,15 +65,24 @@ export function createCanvasRenderLoop(
   let lastRenderVersion = -1
   let lastCanvasVersion = -1
   let lastSelectedIds: Set<string> | null = null
+  let suspended = false
+
+  function updateSuspended(next: boolean) {
+    if (suspended === next) return
+    suspended = next
+    options.onSuspendedChange?.(next)
+  }
 
   function renderFrame() {
     frameScheduled = false
     const state = getRenderState()
     if (options.shouldSuspendRender?.() === true) {
+      updateSuspended(true)
       dirty = true
       scheduleFrame()
       return
     }
+    updateSuspended(false)
 
     const versionChanged = state.renderVersion !== lastRenderVersion
     const sceneChanged = state.canvasVersion !== lastCanvasVersion

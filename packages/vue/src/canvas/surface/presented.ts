@@ -1,8 +1,8 @@
-import type { Editor } from '@open-pencil/core'
+import type { Editor, RenderVersions } from '@open-pencil/core'
 
 import type { UseCanvasOptions } from '#vue/canvas/surface/types'
 
-interface PresentingRenderer {
+export interface PresentingRenderer {
   readonly tiledSceneCovered: boolean
   readonly tiledScene: { readonly visibleTileProgress: number }
 }
@@ -18,7 +18,7 @@ export function createPresentationReporter(
   let lastVisibleTileProgress = 0
   let progressRenderer: PresentingRenderer | null = null
 
-  return function reportPresented(renderer: PresentingRenderer) {
+  return function reportPresented(renderer: PresentingRenderer, ackedVersions?: RenderVersions) {
     const layer = options?.layer ?? 'full'
     if (layer === 'overlays') {
       return
@@ -28,7 +28,7 @@ export function createPresentationReporter(
     if (drawsAnotherState) {
       return
     }
-    const versions = {
+    const versions = ackedVersions ?? {
       renderVersion: renderedState.renderVersion,
       sceneVersion: renderedState.sceneVersion
     }

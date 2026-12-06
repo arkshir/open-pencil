@@ -1,0 +1,303 @@
+import * as v from 'valibot'
+
+import type {
+  EnabledLibraryBinding,
+  SceneNode,
+  Variable,
+  VariableCollection
+} from '@open-pencil/scene-graph'
+import { isRecord } from '@open-pencil/std/records'
+
+import { LAYER_EDIT_LEVELS, PATH_EDIT_LEVELS } from '#core/editor/views/types'
+
+const finiteNumberSchema = v.pipe(v.number(), v.finite())
+const positiveNumberSchema = v.pipe(v.number(), v.finite(), v.gtValue(0))
+const nonNegativeNumberSchema = v.pipe(v.number(), v.finite(), v.minValue(0))
+const nonNegativeIntSchema = v.pipe(v.number(), v.integer(), v.minValue(0))
+
+const sceneNodeEntrySchema = v.tuple([
+  v.string(),
+  v.custom<SceneNode>((value) => isRecord(value) && typeof value.id === 'string')
+])
+
+const imageEntrySchema = v.tuple([
+  v.string(),
+  v.custom<Uint8Array>((value) => value instanceof Uint8Array)
+])
+
+const variableEntrySchema = v.tuple([
+  v.string(),
+  v.custom<Variable>((value) => isRecord(value) && typeof value.id === 'string')
+])
+
+const variableCollectionEntrySchema = v.tuple([
+  v.string(),
+  v.custom<VariableCollection>((value) => isRecord(value) && typeof value.id === 'string')
+])
+
+const enabledLibraryEntrySchema = v.tuple([
+  v.string(),
+  v.custom<EnabledLibraryBinding>((value) => isRecord(value))
+])
+
+const offscreenCanvasSchema = v.custom<OffscreenCanvas>(
+  (value) => typeof OffscreenCanvas !== 'undefined' && value instanceof OffscreenCanvas
+)
+
+/** Plain `ViewportTransform` boundary schema. */
+export const viewportTransformSchema = v.object({
+  panX: finiteNumberSchema,
+  panY: finiteNumberSchema,
+  zoom: positiveNumberSchema
+})
+
+/** Plain RGBA `Color` boundary schema. */
+export const colorSchema = v.object({
+  r: finiteNumberSchema,
+  g: finiteNumberSchema,
+  b: finiteNumberSchema,
+  a: finiteNumberSchema
+})
+
+/** Document or presentation `ColorProfile` boundary schema. */
+export const colorProfileSchema = v.picklist(['srgb', 'display-p3'])
+
+/** Active viewport `NavigationPhase` boundary schema. */
+export const navigationPhaseSchema = v.picklist(['idle', 'pan', 'zoom', 'momentum', 'settling'])
+
+/** Plain `NavigationState` boundary schema. */
+export const navigationStateSchema = v.object({
+  phase: navigationPhaseSchema,
+  generation: nonNegativeIntSchema,
+  lastInputAt: finiteNumberSchema
+})
+
+/** Document kind boundary schema. */
+export const documentKindSchema = v.picklist(['design', 'slides', 'board'])
+
+/** Plain `RotationPreview` boundary schema. */
+export const rotationPreviewSchema = v.object({
+  nodeId: v.string(),
+  angle: finiteNumberSchema
+})
+
+/** Plain `PreviewMotion` clock schema. */
+export const previewMotionSchema = v.object({
+  startedAt: finiteNumberSchema,
+  pausedAt: v.nullable(finiteNumberSchema),
+  started: v.boolean()
+})
+
+/** Structured-cloneable subset of `CanvasView` passed to the render worker. */
+export const workerCanvasViewSchema = v.variant('id', [
+  v.object({ id: v.literal('edit') }),
+  v.object({
+    id: v.literal('play'),
+    revision: nonNegativeIntSchema,
+    motion: previewMotionSchema
+  })
+])
+
+/** Resolved runtime asset URLs forwarded from the main thread into the worker. */
+export const workerRuntimeAssetsSchema = v.object({
+  canvasKitURL: v.string(),
+  bundledFontURLs: v.record(v.string(), v.string())
+})
+
+/** Tile-cache memory policy forwarded from the main thread. */
+export const workerTileMemorySchema = v.object({
+  deviceBytes: v.optional(positiveNumberSchema),
+  hidden: v.boolean()
+})
+
+/** Localized canvas placeholder strings rendered inside the scene. */
+export const workerPlaceholdersSchema = v.object({
+  stickyPlaceholder: v.nullable(v.string()),
+  connectorLabelPlaceholder: v.nullable(v.string())
+})
+
+/** Portable `SceneGraph` snapshot transferred on attach and `graph:replaced`. */
+export const workerGraphSnapshotSchema = v.object({
+  rootId: v.string(),
+  nodes: v.array(sceneNodeEntrySchema),
+  images: v.array(imageEntrySchema),
+  variables: v.array(variableEntrySchema),
+  variableCollections: v.array(variableCollectionEntrySchema),
+  instanceIndex: v.array(v.tuple([v.string(), v.array(v.string())])),
+  figKiwiVersion: v.nullable(finiteNumberSchema),
+  documentColorSpace: colorProfileSchema,
+  documentKind: documentKindSchema,
+  enabledLibraries: v.optional(v.array(enabledLibraryEntrySchema))
+})
+
+/** Plain structured-cloneable subset of `EditorState` required to draw the `scene` layer. */
+export const workerRenderStateSchema = v.object({
+  currentPageId: v.string(),
+  documentKind: documentKindSchema,
+  view: workerCanvasViewSchema,
+  panX: finiteNumberSchema,
+  panY: finiteNumberSchema,
+  zoom: positiveNumberSchema,
+  pageColor: colorSchema,
+  navigation: navigationStateSchema,
+  renderVersion: nonNegativeIntSchema,
+  sceneVersion: nonNegativeIntSchema,
+  canvasVersion: nonNegativeIntSchema,
+  focusedSlideId: v.nullable(v.string()),
+  editingTextId: v.nullable(v.string()),
+  showPixelGrid: v.optional(v.boolean()),
+  rotationPreview: v.nullable(rotationPreviewSchema),
+  interactive: v.boolean(),
+  showRulers: v.boolean(),
+  readOnly: v.boolean(),
+  layerEdits: v.picklist(LAYER_EDIT_LEVELS),
+  pathEdits: v.picklist(PATH_EDIT_LEVELS),
+  viewportWidth: nonNegativeNumberSchema,
+  viewportHeight: nonNegativeNumberSchema,
+  dpr: positiveNumberSchema
+})
+
+const surfaceMountFields = {
+  requestId: nonNegativeIntSchema,
+  surfaceId: v.string(),
+  width: positiveNumberSchema,
+  height: positiveNumberSchema,
+  dpr: positiveNumberSchema,
+  documentColorSpace: colorProfileSchema,
+  wideGamutDisplay: v.boolean(),
+  placeholders: v.optional(workerPlaceholdersSchema),
+  memory: v.optional(workerTileMemorySchema)
+}
+
+/** Discriminated-union commands posted from the host thread to the canvas render worker. */
+export const workerCommandSchema = v.variant('type', [
+  v.object({
+    type: v.literal('bootstrap'),
+    requestId: nonNegativeIntSchema,
+    assets: workerRuntimeAssetsSchema,
+    mainTimeOrigin: finiteNumberSchema
+  }),
+  v.object({
+    type: v.literal('set-document'),
+    documentId: v.string(),
+    documentRevision: nonNegativeIntSchema,
+    snapshot: workerGraphSnapshotSchema
+  }),
+  v.object({
+    type: v.literal('dispose-document'),
+    documentId: v.string()
+  }),
+  v.object({
+    type: v.literal('attach-surface'),
+    ...surfaceMountFields,
+    documentId: v.string(),
+    canvas: v.optional(v.nullable(offscreenCanvasSchema))
+  }),
+  v.object({
+    type: v.literal('resize-surface'),
+    surfaceId: v.string(),
+    width: positiveNumberSchema,
+    height: positiveNumberSchema,
+    dpr: positiveNumberSchema,
+    documentColorSpace: v.optional(colorProfileSchema),
+    wideGamutDisplay: v.optional(v.boolean())
+  }),
+  v.object({
+    type: v.literal('release-surface'),
+    surfaceId: v.string()
+  }),
+  v.object({
+    type: v.literal('restore-surface'),
+    ...surfaceMountFields
+  }),
+  v.object({
+    type: v.literal('detach-surface'),
+    surfaceId: v.string()
+  }),
+  v.object({
+    type: v.literal('render'),
+    surfaceId: v.string(),
+    documentRevision: nonNegativeIntSchema,
+    frameSequence: nonNegativeIntSchema,
+    state: workerRenderStateSchema,
+    suspended: v.optional(v.boolean())
+  }),
+  v.object({
+    type: v.literal('set-suspended'),
+    surfaceId: v.string(),
+    suspended: v.boolean()
+  }),
+  v.object({
+    type: v.literal('set-tile-memory'),
+    surfaceId: v.string(),
+    memory: workerTileMemorySchema
+  }),
+  v.object({
+    type: v.literal('set-placeholders'),
+    surfaceId: v.string(),
+    placeholders: workerPlaceholdersSchema
+  }),
+  v.object({
+    type: v.literal('set-profiler-visible'),
+    surfaceId: v.string(),
+    visible: v.boolean()
+  }),
+  v.object({
+    type: v.literal('dispose')
+  })
+])
+
+/** Discriminated-union events posted from the canvas render worker to the host thread. */
+export const workerEventSchema = v.variant('type', [
+  v.object({
+    type: v.literal('worker-ready')
+  }),
+  v.object({
+    type: v.literal('bootstrap-ready'),
+    requestId: nonNegativeIntSchema,
+    workerTimeOrigin: finiteNumberSchema
+  }),
+  v.object({
+    type: v.literal('bootstrap-error'),
+    requestId: nonNegativeIntSchema,
+    error: v.string()
+  }),
+  v.object({
+    type: v.literal('surface-ready'),
+    requestId: nonNegativeIntSchema,
+    surfaceId: v.string(),
+    presentation: colorProfileSchema
+  }),
+  v.object({
+    type: v.literal('surface-error'),
+    requestId: nonNegativeIntSchema,
+    surfaceId: v.string(),
+    error: v.string()
+  }),
+  v.object({
+    type: v.literal('surface-presentation'),
+    surfaceId: v.string(),
+    presentation: v.nullable(colorProfileSchema)
+  }),
+  v.object({
+    type: v.literal('frame-ack'),
+    surfaceId: v.string(),
+    pageId: v.string(),
+    documentRevision: nonNegativeIntSchema,
+    frameSequence: nonNegativeIntSchema,
+    renderVersion: nonNegativeIntSchema,
+    sceneVersion: nonNegativeIntSchema,
+    navigationGeneration: nonNegativeIntSchema,
+    drawnView: viewportTransformSchema,
+    tiledSceneCovered: v.boolean(),
+    tiledScenePending: v.boolean(),
+    tiledSceneBackgroundPending: v.boolean(),
+    visibleTileProgress: nonNegativeIntSchema,
+    hasPendingWork: v.boolean()
+  }),
+  v.object({
+    type: v.literal('worker-error'),
+    surfaceId: v.optional(v.string()),
+    error: v.string()
+  })
+])

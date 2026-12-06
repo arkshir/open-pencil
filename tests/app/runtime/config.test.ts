@@ -6,7 +6,7 @@ describe('app runtime configuration', () => {
   test('parses supported development and presentation flags once', () => {
     expect(
       parseAppRuntimeConfig(
-        '?test&navigation-benchmark&recent-files&no-chrome&no-rulers&collabTransport=test&collabRelay=ws%3A%2F%2Flocalhost%3A4000'
+        '?test&navigation-benchmark&recent-files&no-chrome&no-rulers&collabTransport=test&collabRelay=ws%3A%2F%2Flocalhost%3A4000&canvasWorker=off'
       )
     ).toEqual({
       test: true,
@@ -16,8 +16,15 @@ describe('app runtime configuration', () => {
       showRulers: false,
       showMinimap: false,
       collaborationTransport: 'test',
-      collaborationRelayURL: 'ws://localhost:4000'
+      collaborationRelayURL: 'ws://localhost:4000',
+      canvasWorker: 'off'
     })
+  })
+
+  test('parses canvasWorker=on and falls back to auto for unknown values', () => {
+    expect(parseAppRuntimeConfig('?canvasWorker=on').canvasWorker).toBe('on')
+    expect(parseAppRuntimeConfig('?canvasWorker=off').canvasWorker).toBe('off')
+    expect(parseAppRuntimeConfig('?canvasWorker=maybe').canvasWorker).toBe('auto')
   })
 
   test('shows the minimap in a test run only when asked', () => {
@@ -33,7 +40,8 @@ describe('app runtime configuration', () => {
       showRulers: true,
       showMinimap: true,
       collaborationTransport: 'default',
-      collaborationRelayURL: null
+      collaborationRelayURL: null,
+      canvasWorker: 'auto'
     })
   })
 })

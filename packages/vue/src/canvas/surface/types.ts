@@ -1,4 +1,5 @@
 import type { EditorState } from '@open-pencil/core'
+import type { CanvasWorkerFactory } from '@open-pencil/core/canvas/worker'
 import type { ViewportTransform } from '@open-pencil/core/geometry'
 import type { ColorProfile } from '@open-pencil/scene-graph'
 import type { Rect } from '@open-pencil/scene-graph/primitives'
@@ -8,12 +9,31 @@ import type { Rect } from '@open-pencil/scene-graph/primitives'
  */
 export type CanvasRenderLayer = 'full' | 'scene' | 'overlays'
 
+/** Whether {@link useCanvas} offloads rendering to a Web Worker `OffscreenCanvas`. */
+export type CanvasWorkerMode = 'auto' | 'always' | 'off'
+
+/** Thread currently owning a canvas element's rendering surface (`data-render-thread`). */
+export type CanvasRenderThread = 'worker' | 'main'
+
 export interface UseCanvasOptions {
   shouldSuspendRender?: () => boolean
   /**
    * Selects which render layer this canvas owns.
    */
   layer?: CanvasRenderLayer
+  /**
+   * Controls Web Worker `OffscreenCanvas` rendering.
+   *
+   * Defaults to `'auto'`, which enables the worker only for `layer === 'scene'` when
+   * `preserveDrawingBuffer` is not requested, falling back to the main thread when unsupported or
+   * if pre-transfer initialization fails.
+   */
+  worker?: CanvasWorkerMode
+  /**
+   * Optional factory overriding the default module Web Worker transport, intended for
+   * deterministic loopback and fault-injection tests.
+   */
+  workerFactory?: CanvasWorkerFactory
   /**
    * Forces ruler visibility on or off for this canvas.
    *
