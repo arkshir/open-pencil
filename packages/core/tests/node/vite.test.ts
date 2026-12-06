@@ -101,4 +101,28 @@ describe('openPencil Vite plugin', () => {
     await expectEngineFiles(imported)
     expect(code(imported)).toContain('/assets/canvaskit-')
   }, 60_000)
+
+  test('pre-bundles the worker subpath in serve mode only when core is not aliased to source', () => {
+    const plugin = openPencil({ inject: false })
+    const configHook = typeof plugin.config === 'function' ? plugin.config : plugin.config?.handler
+    expect(configHook).toBeDefined()
+    const env = { command: 'serve' as const, mode: 'development' }
+
+    const installed = configHook?.call({} as never, {}, env)
+    expect(installed).toEqual({
+      worker: { format: 'es' },
+      optimizeDeps: { include: ['@open-pencil/core/canvas/worker'] }
+    })
+
+    const workspace = configHook?.call(
+      {} as never,
+      {
+        resolve: {
+          alias: [{ find: /^@open-pencil\/core\/(.+)$/, replacement: '/repo/packages/core/src/$1' }]
+        }
+      },
+      env
+    )
+    expect(workspace).toEqual({ worker: { format: 'es' } })
+  })
 })

@@ -1,9 +1,27 @@
-import type { Plugin } from 'vite'
+import type { Plugin, UserConfig } from 'vite'
 
 /** The module that points Core at the files Vite serves (`runtime-assets/install.ts`). */
 const RUNTIME_ASSETS_MODULE = '@open-pencil/core/runtime-assets/install'
 const CANVAS_WORKER_MODULE = '@open-pencil/core/canvas/worker'
 const INSTALLED_CANVAS_WORKER_SUFFIX = '/@open-pencil/core/dist/canvas/worker/worker.js'
+
+/**
+ * Workspace apps alias `@open-pencil/core` straight to its TypeScript source, which holds Vite
+ * `?raw` `.sksl` imports that Rolldown's dependency pre-bundler cannot read; only installed `dist`
+ * copies need pre-bundling in `vite dev`.
+ */
+function aliasesCoreToSource(userConfig: UserConfig): boolean {
+  const alias = userConfig.resolve?.alias
+  if (!alias) return false
+  if (Array.isArray(alias)) {
+    return alias.some((entry) =>
+      typeof entry.find === 'string'
+        ? entry.find === '@open-pencil/core' || entry.find === CANVAS_WORKER_MODULE
+        : entry.find.test(CANVAS_WORKER_MODULE)
+    )
+  }
+  return '@open-pencil/core' in alias || CANVAS_WORKER_MODULE in alias
+}
 
 export interface OpenPencilPluginOptions {
   /**
@@ -29,11 +47,12 @@ export function openPencil(options: OpenPencilPluginOptions = {}): Plugin {
     // (such as HarfBuzz) use top-level `await`, which Vite's default `'iife'` worker format rejects.
     // Pre-bundling the worker runtime subpath keeps its transitive CJS dependencies valid ESM when
     // Vite dev serves `worker.js?worker_file&type=module` directly out of `node_modules/`.
-    config(_userConfig, env) {
+    config(userConfig, env) {
       serving = env.command === 'serve'
+      const prebundleWorker = serving && !aliasesCoreToSource(userConfig)
       return {
         worker: { format: 'es' },
-        ...(serving ? { optimizeDeps: { include: [CANVAS_WORKER_MODULE] } } : {})
+        ...(prebundleWorker ? { optimizeDeps: { include: [CANVAS_WORKER_MODULE] } } : {})
       }
     },
     resolveId(id, importer) {
