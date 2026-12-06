@@ -5,16 +5,20 @@ import {
   workerEventSchema,
   type motionPlayheadSchema,
   type workerCanvasViewSchema,
+  type workerFramePhasesSchema,
+  type workerFrameTelemetrySchema,
   type workerGraphDeltaSchema,
   type workerGraphSnapshotSchema,
   type workerLiveImageFrameSchema,
+  type workerNavigationTraceEventSchema,
   type workerNodePreviewUpdateSchema,
   type workerNodeUpsertSchema,
   type workerPlaceholdersSchema,
   type workerRenderStateSchema,
   type workerRuntimeAssetsSchema,
   type workerStructureInvalidationSchema,
-  type workerTileMemorySchema
+  type workerTileMemorySchema,
+  type workerTileTelemetrySchema
 } from './schema'
 
 export type WorkerMotionPlayhead = v.InferOutput<typeof motionPlayheadSchema>
@@ -22,6 +26,10 @@ export type WorkerRuntimeAssets = v.InferOutput<typeof workerRuntimeAssetsSchema
 export type WorkerCanvasView = v.InferOutput<typeof workerCanvasViewSchema>
 export type WorkerTileMemory = v.InferOutput<typeof workerTileMemorySchema>
 export type WorkerPlaceholders = v.InferOutput<typeof workerPlaceholdersSchema>
+export type WorkerFramePhases = v.InferOutput<typeof workerFramePhasesSchema>
+export type WorkerTileTelemetry = v.InferOutput<typeof workerTileTelemetrySchema>
+export type WorkerNavigationTraceEvent = v.InferOutput<typeof workerNavigationTraceEventSchema>
+export type WorkerFrameTelemetry = v.InferOutput<typeof workerFrameTelemetrySchema>
 export type WorkerNodeUpsert = v.InferOutput<typeof workerNodeUpsertSchema>
 export type WorkerNodePreviewUpdate = v.InferOutput<typeof workerNodePreviewUpdateSchema>
 export type WorkerStructureInvalidation = v.InferOutput<typeof workerStructureInvalidationSchema>

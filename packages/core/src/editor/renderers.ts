@@ -6,6 +6,7 @@ import type { SkiaRenderer } from '#core/canvas/renderer/skia'
 import type { TransientCanvasPreview } from '#core/canvas/renderer/transient-previews'
 import { getCanvasKit } from '#core/canvaskit'
 import { installTextBaselineMeasurer, installTextMeasurer, type TextMeasurer } from '#core/layout'
+import type { RemoteSceneMetrics } from '#core/profiler'
 import { TextEditor } from '#core/text/editor'
 import { installTextInkMeasurer } from '#core/text/ink'
 
@@ -18,9 +19,10 @@ export interface RemoteTiledScene {
   hasPendingWork(): boolean
 }
 
-/** Profiler visibility controls exposed by a remote scene-renderer handle. */
+/** Profiler visibility controls and latest metrics exposed by a remote scene-renderer handle. */
 export interface RemoteRendererProfiler {
   readonly hudVisible: boolean
+  readonly latestMetrics?: RemoteSceneMetrics | null
   setVisible(visible: boolean): void
 }
 

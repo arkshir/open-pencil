@@ -42,12 +42,17 @@ function numeric(event: TraceEvent, key: string): number | null {
 }
 
 function renderPairs(trace: readonly TraceEvent[]): Array<{ start: TraceEvent; end: TraceEvent }> {
-  const pending: TraceEvent[] = []
+  const pending = new Map<string, TraceEvent[]>()
   const pairs: Array<{ start: TraceEvent; end: TraceEvent }> = []
   for (const event of trace) {
-    if (event.name === 'render:start') pending.push(event)
+    const layer = typeof event.detail.layer === 'string' ? event.detail.layer : 'default'
+    if (event.name === 'render:start') {
+      const queue = pending.get(layer) ?? []
+      queue.push(event)
+      pending.set(layer, queue)
+    }
     if (event.name === 'render:end' && event.detail.layer !== 'tiled-scheduler') {
-      const start = pending.shift()
+      const start = pending.get(layer)?.shift() ?? pending.get('default')?.shift()
       if (start) pairs.push({ start, end: event })
     }
   }
@@ -87,8 +92,8 @@ function navigationRenderEvents(trace: readonly TraceEvent[]): TraceEvent[] {
 
 function maximumViewportJump(trace: readonly TraceEvent[]): number {
   return navigationRenderEvents(trace).reduce((maximum, event, index, rendered) => {
+    if (index === 0) return maximum
     const previous = rendered[index - 1]
-    if (!previous) return maximum
     const panX = numeric(event, 'panX') ?? 0
     const panY = numeric(event, 'panY') ?? 0
     const previousPanX = numeric(previous, 'panX') ?? 0
@@ -112,17 +117,15 @@ export function computeNavigationMetrics(recording: NavigationRecordingFile): Na
   const received = events(trace, 'wheel:received')
   const finalInput = received.at(-1)?.timestamp ?? recording.wheel.at(-1)?.timeMs ?? 0
   const interactionFrames = rendered.filter((event) => event.timestamp <= finalInput + 50)
-  const renderFrameIntervals = interactionFrames.slice(1).map((event, index) => {
-    const previous = interactionFrames[index]
-    return previous ? event.timestamp - previous.timestamp : 0
-  })
+  const renderFrameIntervals = interactionFrames
+    .slice(1)
+    .map((event, index) => event.timestamp - interactionFrames[index].timestamp)
   const animationFrames = events(trace, 'animation:frame').filter(
     (event) => event.timestamp <= finalInput + 50
   )
-  const displayFrameIntervals = animationFrames.slice(1).map((event, index) => {
-    const previous = animationFrames[index]
-    return previous ? event.timestamp - previous.timestamp : 0
-  })
+  const displayFrameIntervals = animationFrames
+    .slice(1)
+    .map((event, index) => event.timestamp - animationFrames[index].timestamp)
   const pairs = renderPairs(trace)
   const renderDurations = pairs.map(({ start, end }) => end.timestamp - start.timestamp)
   const eventToViewport = received.flatMap((event) => {

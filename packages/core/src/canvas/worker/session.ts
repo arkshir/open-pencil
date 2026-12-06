@@ -22,6 +22,11 @@ import type {
 } from './protocol'
 import { createRemoteSceneRenderer, type RemoteSceneRendererHandle } from './remote-renderer'
 import { captureWorkerRenderState } from './snapshot'
+import {
+  emitAlignedWorkerTelemetry,
+  fallbackRemoteSceneMetrics,
+  syncRemoteSceneProfilerMetrics
+} from './telemetry'
 
 /** Shared document mirror coordinator used when split panes view the same `Editor`. */
 export interface WorkerDocumentSync {
@@ -235,6 +240,16 @@ export function createWorkerSceneController(
     ? null
     : editor.onEditorEvent('document:libraries-changed', scheduleSettingsSync)
 
+  const stopNavigationChanged = editor.onEditorEvent(
+    'navigation:changed',
+    (navigation, previous) => {
+      if (disposed || !attached || released) return
+      if (navigation.phase === 'idle' && previous.phase !== 'idle') {
+        remoteRenderer.markPending()
+      }
+    }
+  )
+
   const stopRenderRequested = editor.onEditorEvent('render:requested', () => {
     if (disposed || !attached || released) return
     if (documentSync) {
@@ -277,7 +292,18 @@ export function createWorkerSceneController(
   const stopSurfaceEvents = host.onSurfaceEvent(surfaceId, {
     onFrameAck(ack) {
       if (disposed || !attached || released) return
+      if (ack.telemetry) {
+        emitAlignedWorkerTelemetry(ack.telemetry, host.getTimeOriginOffsetMs(), {
+          alwaysMark: remoteRenderer.profiler.hudVisible
+        })
+      }
       if (!remoteRenderer.applyFrameAck(ack)) return
+      if (ack.telemetry) {
+        syncRemoteSceneProfilerMetrics(
+          editor.canvasRenderers,
+          remoteRenderer.profiler.latestMetrics
+        )
+      }
       options.onFrameAck?.(ack, remoteRenderer)
     },
     onPresentation(presentation) {
@@ -314,6 +340,14 @@ export function createWorkerSceneController(
     hasSurface = true
     attached = true
     released = false
+    if (
+      !remoteRenderer.profiler.hudVisible &&
+      editor.canvasRenderers.some((renderer) => renderer.profiler.hudVisible)
+    ) {
+      remoteRenderer.profiler.setVisible(true)
+    } else if (remoteRenderer.profiler.hudVisible) {
+      host.setProfilerVisible(surfaceId, true)
+    }
     editor.addRemoteCanvasRenderer(remoteRenderer)
     if (options.ensureLocalRenderer !== false && !editor.renderer) {
       void editor.ensureLocalRenderer().catch(() => undefined)
@@ -337,6 +371,7 @@ export function createWorkerSceneController(
     }
     attached = true
     released = false
+    host.setProfilerVisible(surfaceId, remoteRenderer.profiler.hudVisible)
     flushDocumentSync()
     resyncActivePreviews()
     editor.addRemoteCanvasRenderer(remoteRenderer)
@@ -418,6 +453,10 @@ export function createWorkerSceneController(
     attached = false
     editor.removeRemoteCanvasRenderer(remoteRenderer)
     remoteRenderer.reset()
+    syncRemoteSceneProfilerMetrics(
+      editor.canvasRenderers,
+      fallbackRemoteSceneMetrics(editor.canvasRenderers)
+    )
     host.releaseSurface(surfaceId)
   }
 
@@ -431,6 +470,7 @@ export function createWorkerSceneController(
     stopColorSpaceChanged?.()
     stopKindChanged?.()
     stopLibrariesChanged?.()
+    stopNavigationChanged()
     stopRenderRequested()
     stopNodesBlocked?.()
     stopNodesUnblocked?.()
@@ -440,6 +480,10 @@ export function createWorkerSceneController(
       editor.removeRemoteCanvasRenderer(remoteRenderer)
     }
     remoteRenderer.reset()
+    syncRemoteSceneProfilerMetrics(
+      editor.canvasRenderers,
+      fallbackRemoteSceneMetrics(editor.canvasRenderers)
+    )
     if (hasSurface) {
       hasSurface = false
       host.detachSurface(surfaceId)

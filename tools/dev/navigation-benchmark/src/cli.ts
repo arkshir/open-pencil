@@ -5,9 +5,10 @@ import { chromium } from '@playwright/test'
 
 import { startChromiumTrace } from './chromium-trace'
 import { compareNavigationMetrics, readMetrics } from './compare'
+import { readActiveRenderThread } from './environment'
 import { computeNavigationMetrics } from './metrics'
 import { readRecording } from './recording'
-import { replay, type ReplayMode } from './replay'
+import { replay } from './replay'
 import { NAVIGATION_SCENARIOS, setupScenario, type NavigationScenario } from './scenario'
 import type { NavigationRecordingFile } from './types'
 
@@ -37,7 +38,7 @@ if (command !== 'run') {
 
 const url = argument('--url')
 const gesturePath = argument('--gesture')
-const mode = argument('--mode', 'cdp') as ReplayMode
+const mode = argument('--mode', 'cdp')
 const scenario = argument('--scenario', 'light') as NavigationScenario
 const documentPath = process.argv.includes('--document') ? resolve(argument('--document')) : null
 const mutationNodeId = process.argv.includes('--mutate-node') ? argument('--mutate-node') : null
@@ -48,6 +49,7 @@ const replayAfterMutation = process.argv.includes('--replay-after-mutation')
 const traceEnabled = !process.argv.includes('--no-trace')
 const cpuProfile = process.argv.includes('--cpu-profile')
 const softwareGpu = process.argv.includes('--software-gpu')
+const channel = process.argv.includes('--channel') ? argument('--channel') : undefined
 const output = resolve(argument('--output', 'artifacts/navigation-benchmark'))
 if (mode !== 'cdp' && mode !== 'dom') throw new Error(`Unsupported replay mode: ${mode}`)
 if (!NAVIGATION_SCENARIOS.includes(scenario)) {
@@ -74,6 +76,7 @@ function hardwareGpuArgs(): string[] {
 
 const browser = await chromium.launch({
   headless: true,
+  ...(channel ? { channel } : {}),
   args: softwareGpu ? ['--enable-unsafe-swiftshader'] : hardwareGpuArgs()
 })
 const context = await browser.newContext({
@@ -185,11 +188,13 @@ try {
   const recording = await page.evaluate(
     () => window.openPencil?.test?.navigation?.stopRecording() as NavigationRecordingFile
   )
+  const renderThread = await readActiveRenderThread(page)
   const metrics = computeNavigationMetrics(recording)
   const environment = {
     url,
     mode,
     scenario,
+    renderThread,
     traceEnabled,
     cpuProfile,
     softwareGpu,
@@ -199,7 +204,7 @@ try {
     mutationOpacity,
     replayAfterMutation,
     gesturePath: resolve(gesturePath),
-    browserVersion: await browser.version(),
+    browserVersion: browser.version(),
     platform: process.platform,
     arch: process.arch,
     bunVersion: Bun.version,

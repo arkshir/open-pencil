@@ -50,3 +50,78 @@ test('paints visibly on both canvasWorker=on (worker) and canvasWorker=off (main
   expect(workerShot.byteLength).toBeGreaterThan(0)
   expect(workerShot.equals(mainShot)).toBe(true)
 })
+
+test('toggling profiler HUD forwards to worker surface, syncs metrics, and emits aligned openpencil:* marks', async ({
+  page
+}) => {
+  const canvas = new CanvasHelper(page)
+  await page.goto('/?test&no-chrome&no-rulers&canvasWorker=on')
+  await canvas.waitForInit()
+  await expect(page.getByTestId('scene-canvas-element')).toHaveAttribute(
+    'data-render-thread',
+    'worker'
+  )
+  await waitForSettledScene(page)
+
+  const beforeHud = await canvas.screenshotCanvasRegion(340, 220)
+  await page.evaluate(() => {
+    performance.clearMarks()
+    const store = window.openPencil?.getStore?.()
+    if (!store) throw new Error('OpenPencil store not initialized')
+    store.createShape('RECTANGLE', 80, 80, 140, 100)
+    store.clearSelection()
+    store.toggleProfiler()
+  })
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const store = window.openPencil?.getStore?.()
+        const remote = store?.canvasRenderers.find((renderer) => !renderer.ck)
+        const remoteScene = store?.renderer?.profiler.stats.remoteScene ?? null
+        const workerMark = performance.getEntriesByType('mark').find((entry) => {
+          if (entry.name !== 'openpencil:render:end' || !(entry instanceof PerformanceMark)) {
+            return false
+          }
+          const detail: unknown = entry.detail
+          return (
+            typeof detail === 'object' &&
+            detail !== null &&
+            'renderThread' in detail &&
+            detail.renderThread === 'worker'
+          )
+        })
+        return {
+          remoteHudVisible: remote?.profiler.hudVisible ?? false,
+          hasRemoteScene: remoteScene !== null,
+          sceneMs: remoteScene?.sceneMs ?? -1,
+          flushMs: remoteScene?.flushMs ?? -1,
+          hasWorkerMark: workerMark !== undefined,
+          workerMarkWithinClock:
+            workerMark !== undefined &&
+            workerMark.startTime >= 0 &&
+            workerMark.startTime <= performance.now() + 50
+        }
+      })
+    )
+    .toMatchObject({
+      remoteHudVisible: true,
+      hasRemoteScene: true,
+      hasWorkerMark: true,
+      workerMarkWithinClock: true
+    })
+
+  await waitForSettledScene(page)
+  await canvas.waitForRender()
+  const afterHud = await canvas.screenshotCanvasRegion(340, 220)
+  expect(afterHud.equals(beforeHud)).toBe(false)
+
+  await page.evaluate(() => {
+    window.openPencil?.getStore?.().toggleProfiler()
+  })
+  const remoteAfterHide = await page.evaluate(
+    () => window.openPencil?.getStore?.().canvasRenderers.find((r) => !r.ck)?.profiler.hudVisible
+  )
+  expect(remoteAfterHide).toBe(false)
+  canvas.assertNoErrors()
+})

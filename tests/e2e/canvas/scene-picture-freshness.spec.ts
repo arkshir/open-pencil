@@ -49,7 +49,7 @@ async function observeScenePixels(page: Page) {
 test.use({ viewport: { width: 1400, height: 1000 }, deviceScaleFactor: 2 })
 
 test('zoom fallback does not resurrect a picture from before creation', async ({ page }) => {
-  await page.goto('/?test&no-rulers&navigation-benchmark')
+  await page.goto('/?test&no-rulers&navigation-benchmark&canvasWorker=off')
   const canvas = new CanvasHelper(page)
   await canvas.waitForInit()
   await page.evaluate(() => {

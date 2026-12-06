@@ -6,7 +6,7 @@ test.use({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 1 })
 
 test.describe('edits inside a frame of a few layers', () => {
   test('redraw only the tiles around the layer, and leave nothing stale', async ({ page }) => {
-    await page.goto('/?test&no-rulers')
+    await page.goto('/?test&no-rulers&canvasWorker=off')
     await new CanvasHelper(page).waitForInit()
     const scene = tiledEditsDriver(() => page)
     const { text, square } = await scene.show()

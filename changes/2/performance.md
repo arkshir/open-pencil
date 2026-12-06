@@ -1,0 +1,1 @@
+- Tiled scene canvas rendering now runs in a shared Web Worker via `OffscreenCanvas` and WebGL2, keeping input handling, panels, text editing, and overlays responsive on the main thread, with automatic main-thread fallback and a `canvasWorker=off` override.

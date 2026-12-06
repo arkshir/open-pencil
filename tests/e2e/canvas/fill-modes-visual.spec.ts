@@ -312,6 +312,8 @@ test('gradients and image fill modes', async () => {
 })
 
 test('a shader paint draws its saved frame, and its live frame while one plays', async () => {
+  await editor.page.goto('/?test&no-chrome&no-rulers&canvasWorker=off')
+  await editor.canvas.waitForInit()
   const square = async (color: string) =>
     editor.page.evaluate(async (fill) => {
       const canvas = new OffscreenCanvas(32, 32)

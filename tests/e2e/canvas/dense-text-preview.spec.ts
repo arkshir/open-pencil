@@ -1,7 +1,7 @@
 import { expect, test, useEditorSetupWithClear } from '#tests/e2e/fixtures'
 import { probeParagraphBuilds } from '#tests/helpers/canvas/text-preparation'
 
-const editor = useEditorSetupWithClear('/?test&no-rulers&navigation-benchmark')
+const editor = useEditorSetupWithClear('/?test&no-rulers&navigation-benchmark&canvasWorker=off')
 
 test('dense text keeps exact pixels without reshaping unchanged labels during previews', async () => {
   const previewId = await editor.page.evaluate(() => {

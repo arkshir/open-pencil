@@ -3,7 +3,7 @@ import type * as ImagePreviewScenes from '#tests/helpers/canvas/image-previews/s
 import { imagePreviewState } from '#tests/helpers/canvas/image-previews/state'
 import { pageScene, showView } from '#tests/helpers/canvas/page-scene'
 
-const editor = useEditorSetupWithClear('/?test&no-chrome&no-rulers')
+const editor = useEditorSetupWithClear('/?test&no-chrome&no-rulers&canvasWorker=off')
 const scenes = pageScene<typeof ImagePreviewScenes>(
   () => editor.page,
   '/tests/helpers/canvas/image-previews/scene.ts'

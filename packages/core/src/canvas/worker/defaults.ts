@@ -11,6 +11,7 @@ import { createWorkerTransientPreviewStore, type WorkerTransientPreviewStore } f
 import type {
   WorkerCommand,
   WorkerFrameAck,
+  WorkerFrameTelemetry,
   WorkerPlaceholders,
   WorkerRenderState,
   WorkerRuntimeAssets,
@@ -147,7 +148,8 @@ export function buildFrameAck(
   documentRevision: number,
   frameSequence: number,
   state: WorkerRenderState,
-  renderer: SkiaRenderer
+  renderer: SkiaRenderer,
+  telemetry?: WorkerFrameTelemetry
 ): WorkerFrameAck {
   return {
     type: 'frame-ack',
@@ -163,6 +165,7 @@ export function buildFrameAck(
     tiledScenePending: renderer.tiledScenePending,
     tiledSceneBackgroundPending: renderer.tiledSceneBackgroundPending,
     visibleTileProgress: renderer.tiledScene.visibleTileProgress,
-    hasPendingWork: renderer.tiledScene.hasPendingWork()
+    hasPendingWork: renderer.tiledScene.hasPendingWork(),
+    ...(telemetry !== undefined && { telemetry })
   }
 }

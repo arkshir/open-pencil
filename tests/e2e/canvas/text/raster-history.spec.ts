@@ -23,7 +23,7 @@ async function captureText(
     await cdp.send('Emulation.setEmulatedMedia', {
       features: [{ name: 'color-gamut', value: gamut }]
     })
-    await page.goto('/?test&no-chrome&no-rulers')
+    await page.goto('/?test&no-chrome&no-rulers&canvasWorker=off')
     const canvas = new CanvasHelper(page)
     await canvas.waitForInit()
     await canvas.clearCanvas()

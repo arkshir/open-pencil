@@ -1,10 +1,16 @@
 export { RenderProfiler } from './render-profiler'
-export { FrameStats } from './frame/stats'
+export { FrameStats, type RemoteSceneMetrics } from './frame/stats'
 export { GPUTimer } from './gpu-timer'
 export { DrawCallCounter } from './draw-call-counter'
 export { PhaseTimer } from './phase-timer'
 export { HudRenderer } from './hud-renderer'
-export { emitNavigationTrace, subscribeNavigationTrace } from './navigation-trace'
+export {
+  NAVIGATION_TRACE_EVENT_NAMES,
+  captureNavigationTrace,
+  emitNavigationTrace,
+  replayNavigationTrace,
+  subscribeNavigationTrace
+} from './navigation-trace'
 export type {
   NavigationTraceEvent,
   NavigationTraceEventName,

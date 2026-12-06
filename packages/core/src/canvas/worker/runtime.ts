@@ -3,7 +3,6 @@ import { errorMessage } from '@open-pencil/std/errors'
 
 import type { ImagePreviewDecoder } from '#core/canvas/images/previews'
 import { SkiaRenderer } from '#core/canvas/renderer/skia'
-import { previewSeconds } from '#core/editor/views/preview'
 import { fontManager, type FontManager } from '#core/text/font/manager'
 
 import {
@@ -19,7 +18,6 @@ import {
 } from './context-lifecycle'
 import {
   applyPlaceholders,
-  buildFrameAck,
   createWorkerSurfaceRecord,
   currentTimeOrigin,
   defaultCancelFrame,
@@ -49,6 +47,7 @@ import {
   createWebGL2WorkerSurfaceAllocator,
   type WorkerSurfaceAllocator
 } from './surface-allocator'
+import { renderWorkerSurfaceFrame } from './telemetry'
 
 /** Options for {@link createCanvasWorkerRuntime}. */
 export interface CanvasWorkerRuntimeOptions {
@@ -149,27 +148,15 @@ export function createCanvasWorkerRuntime(
     const wasDirty = record.dirty
     record.dirty = false
     try {
-      const frameNow = previewSeconds()
-      const editorState = hydrateWorkerRenderState(pending.state, timeOriginOffsetMs)
-      renderer.renderFromEditorState(
-        editorState,
-        doc.graph,
-        null,
-        pending.state.viewportWidth,
-        pending.state.viewportHeight,
-        pending.state.showRulers,
-        'scene',
-        pending.state.interactive,
-        pending.state.dpr
-      )
-      const ack = buildFrameAck(
-        record.surfaceId,
-        doc.revision,
-        pending.frameSequence,
-        pending.state,
-        renderer
-      )
-      const activeMotion = hasActivePreviewMotion(doc.graph, editorState, frameNow)
+      const { ack, activeMotion } = renderWorkerSurfaceFrame({
+        surfaceId: record.surfaceId,
+        documentRevision: doc.revision,
+        frameSequence: pending.frameSequence,
+        state: pending.state,
+        renderer,
+        graph: doc.graph,
+        timeOriginOffsetMs
+      })
       if (shouldEmitFrameAck(record.lastAck, ack, wasDirty || activeMotion)) post(ack)
       record.lastAck = ack
       if (hasPendingTileWork(renderer, pending.state.interactive) || activeMotion) {
@@ -506,6 +493,17 @@ export function createCanvasWorkerRuntime(
     }
   }
 
+  function handleSetProfilerVisible(surfaceId: string, visible: boolean): void {
+    const record = surfaces.get(surfaceId)
+    if (!record) return
+    record.profilerVisible = visible
+    record.renderer?.profiler.setVisible(visible)
+    if (visible && record.renderer && record.latestRender) {
+      record.dirty = true
+      requestSurfaceFrame(record)
+    }
+  }
+
   function handleReleaseSurface(surfaceId: string): void {
     const record = activeSurface(surfaceId)
     if (!record) return
@@ -553,13 +551,9 @@ export function createCanvasWorkerRuntime(
       case 'set-placeholders':
         handleSetPlaceholders(command)
         return
-      case 'set-profiler-visible': {
-        const record = surfaces.get(command.surfaceId)
-        if (!record) return
-        record.profilerVisible = command.visible
-        record.renderer?.profiler.setVisible(command.visible)
+      case 'set-profiler-visible':
+        handleSetProfilerVisible(command.surfaceId, command.visible)
         return
-      }
       case 'dispose':
         dispose()
         options.onDispose?.()

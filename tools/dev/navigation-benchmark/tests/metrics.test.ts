@@ -125,4 +125,36 @@ describe('navigation benchmark metrics', () => {
       cancelledJobs: 3
     })
   })
+
+  test('pairs interleaved worker scene and main-thread overlay render spans by layer', () => {
+    const recording: NavigationRecordingFile = {
+      schemaVersion: 1,
+      name: 'worker-interleaved',
+      source: 'synthetic',
+      recordedAt: '',
+      environment: {},
+      sceneRenderer: 'tiled',
+      initialViewport: { panX: 0, panY: 0, zoom: 1 },
+      wheel: [],
+      trace: [
+        { name: 'render:start', timestamp: 10, detail: { layer: 'scene', renderThread: 'worker' } },
+        { name: 'render:start', timestamp: 12, detail: { layer: 'overlays' } },
+        {
+          name: 'render:end',
+          timestamp: 13,
+          detail: { layer: 'overlays', panX: 0, panY: 0, zoom: 1 }
+        },
+        {
+          name: 'render:end',
+          timestamp: 18,
+          detail: { layer: 'scene', panX: 0, panY: 0, zoom: 1, renderThread: 'worker' }
+        }
+      ]
+    }
+
+    const metrics = computeNavigationMetrics(recording)
+    // Overlay span: 13 - 12 = 1ms; worker scene span: 18 - 10 = 8ms.
+    expect(metrics.renderDurationsMs.min).toBe(1)
+    expect(metrics.renderDurationsMs.max).toBe(8)
+  })
 })

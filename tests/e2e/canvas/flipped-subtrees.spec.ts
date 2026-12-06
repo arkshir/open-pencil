@@ -7,7 +7,7 @@ test.use({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 1 })
 test('tiles draw flipped subtrees as a direct render does', async ({ page }) => {
   const canvas = new CanvasHelper(page)
   const scene = flippedSubtreesDriver(() => page)
-  await page.goto('/?test&no-chrome&no-rulers&navigation-benchmark')
+  await page.goto('/?test&no-chrome&no-rulers&navigation-benchmark&canvasWorker=off')
   await canvas.waitForInit()
   await scene.show()
 

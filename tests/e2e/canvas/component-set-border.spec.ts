@@ -52,7 +52,7 @@ function borderThickness({ setId, zoom }: { setId: string; zoom: number }) {
 }
 
 test('a component set border stays one pixel wide on screen at every zoom', async ({ page }) => {
-  await page.goto('/?test&no-rulers')
+  await page.goto('/?test&no-rulers&canvasWorker=off')
   const canvas = new CanvasHelper(page)
   await canvas.waitForInit()
   const setId = await page.evaluate(() => {

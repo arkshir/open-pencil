@@ -19,7 +19,7 @@ async function createSelectedFrame(page: Page) {
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.goto('/?test')
+  await page.goto('/?test&canvasWorker=off')
   await new CanvasHelper(page).waitForInit()
   await createSelectedFrame(page)
 })

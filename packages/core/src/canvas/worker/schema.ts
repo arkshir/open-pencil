@@ -9,6 +9,7 @@ import type {
 import { isRecord } from '@open-pencil/std/records'
 
 import { LAYER_EDIT_LEVELS, PATH_EDIT_LEVELS } from '#core/editor/views/types'
+import { NAVIGATION_TRACE_EVENT_NAMES } from '#core/profiler'
 import { WEB_FONT_PROVIDER_IDS } from '#core/text/web-font/resolver'
 
 const finiteNumberSchema = v.pipe(v.number(), v.finite())
@@ -218,6 +219,54 @@ export const workerTileMemorySchema = v.object({
 export const workerPlaceholdersSchema = v.object({
   stickyPlaceholder: v.nullable(v.string()),
   connectorLabelPlaceholder: v.nullable(v.string())
+})
+
+/** Per-frame worker render phase durations (`render:scene` and `render:flush`) in milliseconds. */
+export const workerFramePhasesSchema = v.object({
+  sceneMs: nonNegativeNumberSchema,
+  flushMs: nonNegativeNumberSchema
+})
+
+/** Per-frame worker tiled-scheduler counters carried in `frame-ack` telemetry. */
+export const workerTileTelemetrySchema = v.object({
+  jobsSubmitted: nonNegativeIntSchema,
+  mandatoryCompleted: nonNegativeIntSchema,
+  interruptibleCompleted: nonNegativeIntSchema,
+  overBudgetJobs: nonNegativeIntSchema,
+  deadlineOverruns: nonNegativeIntSchema,
+  deadlineOverrunMs: nonNegativeNumberSchema,
+  cancelledJobs: nonNegativeIntSchema,
+  deferredJobs: nonNegativeIntSchema,
+  remaining: nonNegativeIntSchema,
+  maximumJobRenderMs: nonNegativeNumberSchema,
+  tileCacheEntries: nonNegativeIntSchema,
+  tileCacheBytes: nonNegativeNumberSchema,
+  visibleTileCount: nonNegativeIntSchema,
+  presentedTileCount: nonNegativeIntSchema,
+  fallbackTileCount: nonNegativeIntSchema
+})
+
+const traceDetailValueSchema = v.union([finiteNumberSchema, v.string(), v.boolean(), v.null()])
+
+/** Captured worker `NavigationTraceEvent` before main-thread `performance.timeOrigin` alignment. */
+export const workerNavigationTraceEventSchema = v.object({
+  name: v.picklist(NAVIGATION_TRACE_EVENT_NAMES),
+  timestamp: finiteNumberSchema,
+  detail: v.record(v.string(), traceDetailValueSchema)
+})
+
+/** Per-frame worker profiler, tile scheduler, and trace telemetry relayed in `frame-ack`. */
+export const workerFrameTelemetrySchema = v.object({
+  phases: workerFramePhasesSchema,
+  tiles: workerTileTelemetrySchema,
+  totalNodes: nonNegativeIntSchema,
+  culledNodes: nonNegativeIntSchema,
+  drawCalls: nonNegativeIntSchema,
+  gpuTimeMs: nonNegativeNumberSchema,
+  scenePictureCacheHit: v.boolean(),
+  scenePictureMode: v.picklist(['hit', 'record', 'volatile', 'none']),
+  scenePictureMissReason: v.string(),
+  traces: v.array(workerNavigationTraceEventSchema)
 })
 
 const documentSettingsSchema = v.object({
@@ -485,7 +534,8 @@ export const workerEventSchema = v.variant('type', [
     tiledScenePending: v.boolean(),
     tiledSceneBackgroundPending: v.boolean(),
     visibleTileProgress: nonNegativeIntSchema,
-    hasPendingWork: v.boolean()
+    hasPendingWork: v.boolean(),
+    telemetry: v.optional(workerFrameTelemetrySchema)
   }),
   v.object({
     type: v.literal('live-image-fallback'),

@@ -12,16 +12,20 @@ export {
   workerCommandSchema,
   workerEventSchema,
   workerFontUpdateSchema,
+  workerFramePhasesSchema,
+  workerFrameTelemetrySchema,
   workerGraphDeltaSchema,
   workerGraphSnapshotSchema,
   workerLiveImageFrameSchema,
+  workerNavigationTraceEventSchema,
   workerNodePreviewUpdateSchema,
   workerNodeUpsertSchema,
   workerPlaceholdersSchema,
   workerRenderStateSchema,
   workerRuntimeAssetsSchema,
   workerStructureInvalidationSchema,
-  workerTileMemorySchema
+  workerTileMemorySchema,
+  workerTileTelemetrySchema
 } from './schema'
 export {
   canTransferCanvas,
@@ -35,10 +39,13 @@ export {
   type WorkerCommand,
   type WorkerEvent,
   type WorkerFrameAck,
+  type WorkerFramePhases,
+  type WorkerFrameTelemetry,
   type WorkerGraphDelta,
   type WorkerGraphSnapshot,
   type WorkerLiveImageFrame,
   type WorkerMotionPlayhead,
+  type WorkerNavigationTraceEvent,
   type WorkerNodePreviewUpdate,
   type WorkerNodeUpsert,
   type WorkerPlaceholders,
@@ -47,6 +54,7 @@ export {
   type WorkerSetLiveImageCommand,
   type WorkerStructureInvalidation,
   type WorkerTileMemory,
+  type WorkerTileTelemetry,
   type WorkerTransientPreviewCommand
 } from './protocol'
 export {
@@ -76,8 +84,10 @@ export {
   type RemoteSceneRendererHandle,
   type RemoteSceneRendererOptions,
   type SentWorkerFrame,
+  type WorkerRemoteProfiler,
   type WorkerRemoteTiledScene
 } from './remote-renderer'
+export { alignWorkerTimestamp, emitAlignedWorkerTelemetry, toRemoteSceneMetrics } from './telemetry'
 export {
   attachCanvasContextListeners,
   createWebGLContextParking,

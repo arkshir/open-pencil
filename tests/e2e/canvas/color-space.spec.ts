@@ -12,7 +12,7 @@ for (const colorSpace of ['srgb', 'display-p3'] as const) {
   test(`sRGB bitmap colors survive a ${colorSpace} document on an sRGB display`, async ({
     page
   }) => {
-    await page.goto('/?test&no-chrome&no-rulers')
+    await page.goto('/?test&no-chrome&no-rulers&canvasWorker=off')
     const canvas = new CanvasHelper(page)
     await canvas.waitForInit()
     await canvas.clearCanvas()
@@ -92,7 +92,7 @@ test.describe('a Display P3 document on an sRGB display', () => {
   test('draws text, gradients, shadows, noise, texture, and blends in its profile', async ({
     page
   }) => {
-    await page.goto('/?test&no-chrome&no-rulers')
+    await page.goto('/?test&no-chrome&no-rulers&canvasWorker=off')
     const canvas = new CanvasHelper(page)
     await canvas.waitForInit()
     test.skip(

@@ -31,7 +31,36 @@ export class CanvasHelper extends CanvasPointer {
   }
 
   async waitForRender() {
-    await this.page.evaluate(() => new Promise(requestAnimationFrame))
+    await this.page.evaluate(async () => {
+      const nextTick = () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            resolve()
+          })
+        })
+      // Allow the host render loop rAF to flush pending deltas and dispatch worker render commands.
+      await nextTick()
+      const store = window.openPencil?.getStore?.()
+      if (!store || store.state.preparation !== null) return
+      const pendingRemote = () =>
+        store.canvasRenderers.some(
+          (renderer) =>
+            !renderer.ck &&
+            renderer.tracksSceneSettlement &&
+            renderer.pageId !== null &&
+            (store.state.navigation.phase === 'idle'
+              ? !renderer.tiledSceneCovered ||
+                renderer.tiledScenePending ||
+                renderer.tiledScene.hasPendingWork()
+              : renderer.tiledScenePending)
+        )
+      if (!pendingRemote()) return
+      while (pendingRemote()) {
+        await nextTick()
+      }
+      // Give the browser compositor one frame to present the acknowledged OffscreenCanvas commit.
+      await nextTick()
+    })
   }
 
   /** Waits for the editor to start, within its own startup budget (`allowAppBoot`). */
@@ -42,9 +71,20 @@ export class CanvasHelper extends CanvasPointer {
       .getByTestId('canvas-element')
       .and(this.page.locator('[data-ready="1"]'))
       .waitFor({ timeout })
+    await this.page.waitForFunction(
+      () => {
+        const scene = document.querySelector<HTMLCanvasElement>(
+          '[data-test-id="scene-canvas-element"]'
+        )
+        return !scene || scene.dataset.ready === '1'
+      },
+      undefined,
+      { timeout }
+    )
     await this.page.getByTestId('canvas-loading').waitFor({ state: 'hidden', timeout })
     await this.page.locator('#loader').waitFor({ state: 'detached', timeout })
     await this.useLightPage()
+    await this.waitForRender()
   }
 
   /**

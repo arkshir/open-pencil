@@ -382,6 +382,7 @@ export function render(
   p.beginFrame()
   p.setScenePictureDrawTime(0)
   p.setScenePictureRecordTime(0)
+  p.setSceneTime(0)
   p.setFlushTime(0)
 
   graph.clearAbsPosCache()
@@ -424,6 +425,7 @@ export function render(
       sceneCanvas.scale(r.dpr, r.dpr)
       clipToStage(r, sceneCanvas, graph)
 
+      const sceneStart = now()
       p.beginPhase('render:scene')
       if (layer === 'scene' && !requiresUncachedSceneRender) {
         // The scene layer is tiles, idle or moving; the whole-scene picture serves one canvas.
@@ -452,6 +454,7 @@ export function render(
           requiresUncachedSceneRender
         )
       }
+      p.setSceneTime(now() - sceneStart)
       p.endPhase('render:scene')
     } finally {
       sceneCanvas.restoreToCount(sceneSaves)

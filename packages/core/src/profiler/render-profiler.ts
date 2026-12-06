@@ -5,7 +5,7 @@ import type { CaptureSession } from './capture-session'
 import { DrawCallCounter } from './draw-call-counter'
 import { toSpeedscopeJSON } from './frame/capture'
 import type { FrameCapture } from './frame/capture'
-import { FrameStats } from './frame/stats'
+import { FrameStats, type RemoteSceneMetrics } from './frame/stats'
 import { GPUTimer } from './gpu-timer'
 import { HudController } from './hud-controller'
 import { PhaseTimer } from './phase-timer'
@@ -101,8 +101,17 @@ export class RenderProfiler {
     this.stats.scenePictureRecordTime = ms
   }
 
+  setSceneTime(ms: number): void {
+    this.stats.sceneTime = ms
+  }
+
   setFlushTime(ms: number): void {
     this.stats.flushTime = ms
+  }
+
+  /** Stores (or clears) the latest scene/tile metrics received from a worker scene surface. */
+  setRemoteSceneMetrics(metrics: RemoteSceneMetrics | null): void {
+    this.stats.remoteScene = metrics
   }
 
   beginCapture(): void {

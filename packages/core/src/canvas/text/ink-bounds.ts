@@ -39,9 +39,22 @@ const savedGlyphInks = new WeakMap<readonly DerivedTextGlyph[], VisualBounds | n
  * mapped on its own, so a glyph turned along a path or flipped by a negative scale keeps its
  * bounds the right way round.
  */
-function placedGlyphInk(glyph: DerivedTextGlyph, baseline: number): VisualBounds | null {
+function savedGlyphLocalBounds(glyph: DerivedTextGlyph): VisualBounds | null {
   const outline = geometryBlobBounds([glyph])
-  if (!outline) {
+  if (outline) {
+    return {
+      minX: outline.x * glyph.fontSize,
+      maxX: (outline.x + outline.width) * glyph.fontSize,
+      minY: -(outline.y + outline.height) * glyph.fontSize,
+      maxY: -outline.y * glyph.fontSize
+    }
+  }
+  return glyph.emojiCodePoints && glyph.fontSize > 0 ? emojiSquare(glyph.fontSize) : null
+}
+
+function placedGlyphInk(glyph: DerivedTextGlyph, baseline: number): VisualBounds | null {
+  const local = savedGlyphLocalBounds(glyph)
+  if (!local) {
     return null
   }
   const angle = -(glyph.rotation ?? 0)
@@ -50,10 +63,8 @@ function placedGlyphInk(glyph: DerivedTextGlyph, baseline: number): VisualBounds
   const scaleX = glyph.scaleX ?? 1
   const scaleY = glyph.scaleY ?? 1
   let ink: VisualBounds | null = null
-  for (const emX of [outline.x, outline.x + outline.width]) {
-    for (const emY of [outline.y, outline.y + outline.height]) {
-      const x = emX * glyph.fontSize
-      const y = -emY * glyph.fontSize
+  for (const x of [local.minX, local.maxX]) {
+    for (const y of [local.minY, local.maxY]) {
       const placedX = glyph.x + (x * cos - y * sin) * scaleX
       const placedY = baseline + (x * sin + y * cos) * scaleY
       ink = unionVisualBounds(ink, { minX: placedX, minY: placedY, maxX: placedX, maxY: placedY })

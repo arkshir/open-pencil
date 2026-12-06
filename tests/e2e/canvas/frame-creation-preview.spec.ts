@@ -6,7 +6,7 @@ import { expect, test } from '#tests/e2e/fixtures'
 import { CanvasHelper } from '#tests/helpers/canvas'
 
 async function setup(page: Page) {
-  await page.goto('/?test&no-rulers&navigation-benchmark')
+  await page.goto('/?test&no-rulers&navigation-benchmark&canvasWorker=off')
   const canvas = new CanvasHelper(page)
   await canvas.waitForInit()
   await page.evaluate(() => {

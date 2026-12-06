@@ -300,6 +300,7 @@ export function shouldEmitFrameAck(
   wasDirty: boolean
 ): boolean {
   if (wasDirty || !previous) return true
+  if (next.telemetry?.traces.some((event) => event.name === 'tiles:coverage-complete')) return true
   if (
     previous.documentRevision !== next.documentRevision ||
     previous.frameSequence !== next.frameSequence ||

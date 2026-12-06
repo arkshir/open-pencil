@@ -2,6 +2,27 @@ const BUFFER_SIZE = 120
 
 const hasPerformance = typeof performance !== 'undefined'
 
+/** Latest scene-layer render and tiled-scheduler metrics relayed from a worker renderer. */
+export interface RemoteSceneMetrics {
+  sceneMs: number
+  flushMs: number
+  totalNodes: number
+  culledNodes: number
+  drawCalls: number
+  gpuTimeMs: number
+  scenePictureCacheHit: boolean
+  scenePictureMode: 'hit' | 'record' | 'volatile' | 'none'
+  scenePictureMissReason: string
+  jobsSubmitted: number
+  overBudgetJobs: number
+  deadlineOverruns: number
+  deadlineOverrunMs: number
+  cancelledJobs: number
+  remainingJobs: number
+  tileCacheEntries: number
+  tileCacheBytes: number
+}
+
 export class FrameStats {
   frameTime = 0
   cpuTime = 0
@@ -29,7 +50,9 @@ export class FrameStats {
   scenePictureMissReason = ''
   scenePictureDrawTime = 0
   scenePictureRecordTime = 0
+  sceneTime = 0
   flushTime = 0
+  remoteScene: RemoteSceneMetrics | null = null
 
   private frameTimeBuffer = new Float64Array(BUFFER_SIZE)
   private cpuTimeBuffer = new Float64Array(BUFFER_SIZE)

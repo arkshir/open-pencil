@@ -5,8 +5,10 @@ import type {
   RemoteTiledScene,
   TransientPreviewStore
 } from '#core/editor/renderers'
+import type { RemoteSceneMetrics } from '#core/profiler'
 
 import type { WorkerFrameAck } from './protocol'
+import { toRemoteSceneMetrics } from './telemetry'
 
 /** Tiled scene proxy exposed by a worker-backed remote scene renderer. */
 export interface WorkerRemoteTiledScene extends RemoteTiledScene {
@@ -34,6 +36,11 @@ export interface RemoteSceneRendererOptions {
   onTransientPreviewClear?: () => void
 }
 
+/** Profiler proxy exposed by a worker-backed remote scene renderer. */
+export interface WorkerRemoteProfiler extends RemoteRendererProfiler {
+  readonly latestMetrics: RemoteSceneMetrics | null
+}
+
 /**
  * Host-side `RemoteCanvasRenderer` registered via `editor.addRemoteCanvasRenderer`. Tracks sent
  * versus acknowledged revisions, navigation generations, and frame sequences so `waitForSettlement`
@@ -42,6 +49,7 @@ export interface RemoteSceneRendererOptions {
 export interface RemoteSceneRendererHandle extends RemoteCanvasRenderer {
   readonly surfaceId: string
   readonly tiledScene: WorkerRemoteTiledScene
+  readonly profiler: WorkerRemoteProfiler
   readonly latestSentRevision: number
   readonly latestSentNavigationGeneration: number
   readonly latestSentFrameSequence: number
@@ -121,6 +129,7 @@ export function createRemoteSceneRenderer(
   let visibleTileProgress = 0
   let localDirty = false
   let hudVisible = false
+  let latestMetrics: RemoteSceneMetrics | null = null
   let connectorLabelPlaceholder: string | null = options.connectorLabelPlaceholder ?? null
 
   function isInFlight(): boolean {
@@ -175,6 +184,7 @@ export function createRemoteSceneRenderer(
     rawBackgroundPending = ack.tiledSceneBackgroundPending
     rawHasPendingWork = ack.hasPendingWork
     visibleTileProgress = ack.visibleTileProgress
+    if (ack.telemetry) latestMetrics = toRemoteSceneMetrics(ack.telemetry)
     return true
   }
 
@@ -186,6 +196,7 @@ export function createRemoteSceneRenderer(
     visibleTileProgress = 0
     localDirty = false
     ackedPageId = null
+    latestMetrics = null
   }
 
   const tiledScene: WorkerRemoteTiledScene = {
@@ -203,9 +214,12 @@ export function createRemoteSceneRenderer(
     }
   }
 
-  const profiler: RemoteRendererProfiler = {
+  const profiler: WorkerRemoteProfiler = {
     get hudVisible() {
       return hudVisible
+    },
+    get latestMetrics() {
+      return latestMetrics
     },
     setVisible(visible: boolean) {
       if (hudVisible === visible) return

@@ -110,7 +110,8 @@ export class HudRenderer {
     ]
     const visiblePhases = phaseNames.filter((n) => (phases.get(n) ?? 0) > 0.01)
 
-    const statsRows = 4
+    const remote = stats.remoteScene
+    const statsRows = remote ? 6 : 4
     const phaseRows = visiblePhases.length > 0 ? 1 + visiblePhases.length : 0
     const statsHeight = (statsRows + phaseRows) * LINE_HEIGHT
     const graphSection = hasGraph ? GRAPH_HEIGHT + PADDING + LINE_HEIGHT : 0
@@ -131,11 +132,15 @@ export class HudRenderer {
     const avgCpu = stats.avgCpuTime.toFixed(1)
     const gpuAvailable = !Number.isNaN(stats.avgGpuTime) && stats.avgGpuTime > 0
     const avgGpu = gpuAvailable ? stats.avgGpuTime.toFixed(1) : 'n/a'
-    const cacheStatus = stats.scenePictureCacheHit ? 'HIT' : 'MISS'
+    const totalNodes = remote ? remote.totalNodes : stats.totalNodes
+    const culledNodes = remote ? remote.culledNodes : stats.culledNodes
+    const drawCalls = remote ? stats.drawCalls + remote.drawCalls : stats.drawCalls
+    const cacheHit = remote ? remote.scenePictureCacheHit : stats.scenePictureCacheHit
+    const cacheStatus = cacheHit ? 'HIT' : 'MISS'
 
     canvas.drawText(`FPS: ${fps} (${avgFrame}ms)`, col1, y, this.textPaint, this.hudFont)
     canvas.drawText(
-      `Nodes: ${stats.totalNodes} (${stats.culledNodes} culled)`,
+      `Nodes: ${totalNodes} (${culledNodes} culled)`,
       col2,
       y,
       this.textPaint,
@@ -144,7 +149,7 @@ export class HudRenderer {
     y += LINE_HEIGHT
 
     canvas.drawText(`CPU: ${avgCpu}ms`, col1, y, this.textPaint, this.hudFont)
-    canvas.drawText(`Draws: ${stats.drawCalls}`, col2, y, this.textPaint, this.hudFont)
+    canvas.drawText(`Draws: ${drawCalls}`, col2, y, this.textPaint, this.hudFont)
     y += LINE_HEIGHT
 
     canvas.drawText(
@@ -170,6 +175,33 @@ export class HudRenderer {
       this.hudFont
     )
     canvas.drawText(`flush: ${stats.flushTime.toFixed(1)}ms`, col2, y, this.textPaint, this.hudFont)
+
+    if (remote) {
+      y += LINE_HEIGHT
+      canvas.drawText(
+        `Worker: ${remote.sceneMs.toFixed(1)}ms`,
+        col1,
+        y,
+        this.textPaint,
+        this.hudFont
+      )
+      canvas.drawText(
+        `wflush: ${remote.flushMs.toFixed(1)}ms`,
+        col2,
+        y,
+        this.textPaint,
+        this.hudFont
+      )
+      y += LINE_HEIGHT
+      canvas.drawText(
+        `Tiles: ${remote.jobsSubmitted}j ${remote.overBudgetJobs}ob ${remote.deadlineOverruns}dl`,
+        col1,
+        y,
+        this.textPaint,
+        this.hudFont
+      )
+      canvas.drawText(`cancel: ${remote.cancelledJobs}`, col2, y, this.textPaint, this.hudFont)
+    }
 
     if (visiblePhases.length > 0) {
       y += LINE_HEIGHT

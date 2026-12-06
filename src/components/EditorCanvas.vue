@@ -151,9 +151,11 @@ useCanvas(sceneCanvasRef, store, {
   layer: 'scene',
   worker: sceneWorkerMode,
   onFrame: (view) => {
-    if (isSameViewportTransform(drawnView.value, view)) return
-    drawnView.value = view
-    if (overlayHeldAtDrawn) renderOverlays()
+    const viewChanged = !isSameViewportTransform(drawnView.value, view)
+    if (viewChanged) drawnView.value = view
+    if ((viewChanged && overlayHeldAtDrawn) || getOverlayRenderer()?.profiler.hudVisible) {
+      renderOverlays()
+    }
   },
   onReady: canvasReady,
   onWorkerRecovery: () => {

@@ -212,7 +212,7 @@ export function useAppMenu() {
       case 'autosave':
         return store.state.autosaveEnabled
       case 'profiler':
-        return store.renderer?.profiler.hudVisible ?? false
+        return store.canvasRenderers.some((renderer) => renderer.profiler.hudVisible)
       case 'view-rulers':
         return store.state.showRulers
       case 'view-pixel-grid':
