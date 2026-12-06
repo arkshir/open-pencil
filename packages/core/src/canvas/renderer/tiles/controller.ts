@@ -389,13 +389,20 @@ export class TiledSceneController {
     this.surfacePool.clear()
   }
 
+  /** Drops queued tile jobs from other generations immediately, crediting `cancelledJobs`. */
+  cancelStaleJobs(navigationGeneration: number, contentGeneration: number): number {
+    const cancelled = this.scheduler.setGeneration(navigationGeneration, contentGeneration)
+    this.cancelledJobs += cancelled
+    return cancelled
+  }
+
   private prepareGeneration(
     renderer: SkiaRenderer,
     graph: SceneGraph,
     contentGeneration: number,
     navigationGeneration: number
   ): void {
-    this.cancelledJobs += this.scheduler.setGeneration(navigationGeneration, contentGeneration)
+    this.cancelStaleJobs(navigationGeneration, contentGeneration)
     this.content.sync(graph, renderer.pageId, contentGeneration, {
       pageSwitched: () => this.redrawFromScratch(),
       tooManyStructureChanges: () => this.invalidate()
@@ -549,19 +556,13 @@ export class TiledSceneController {
 
   startRecordingPassForPreviews(previewKeys: ReadonlySet<string>): void {
     const firstDecodes = [...previewKeys].filter((key) => !this.decodedPreviewKeys.has(key))
-    if (firstDecodes.length === 0) {
-      return
-    }
-    for (const key of firstDecodes) {
-      this.decodedPreviewKeys.add(key)
-    }
+    if (firstDecodes.length === 0) return
+    for (const key of firstDecodes) this.decodedPreviewKeys.add(key)
     this.startRecordingPass()
   }
 
   private startRecordingPassForNewFonts(renderer: SkiaRenderer): void {
-    if (renderer.fontGeneration === this.passFontGeneration) {
-      return
-    }
+    if (renderer.fontGeneration === this.passFontGeneration) return
     this.passFontGeneration = renderer.fontGeneration
     this.startRecordingPass()
   }

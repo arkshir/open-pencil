@@ -1,12 +1,13 @@
 import type { CanvasKit, Surface } from '@open-pencil/canvaskit'
 import type { Editor } from '@open-pencil/core'
+import { configurePresentation } from '@open-pencil/core/canvas/worker'
 import { IS_BROWSER } from '@open-pencil/core/constants'
 import type { ColorProfile } from '@open-pencil/scene-graph'
 import type { Vector } from '@open-pencil/scene-graph/primitives'
 
 import type { UseCanvasOptions } from '#vue/canvas/surface/types'
 
-import { configurePresentation, supportsWideGamutPresentation } from './color-space'
+import { supportsWideGamutPresentation } from './color-space'
 
 type GLContext = ReturnType<CanvasKit['MakeGrContext']>
 type GLHandle = ReturnType<CanvasKit['GetWebGLContext']>
@@ -118,7 +119,9 @@ export function measureAndPinCanvas(
   editor: Editor,
   onViewportResize?: (width: number, height: number) => void
 ): MeasuredCanvasLayout {
-  const dpr = IS_BROWSER ? window.devicePixelRatio || 1 : 1
+  const dpr =
+    canvas.ownerDocument.defaultView?.devicePixelRatio ||
+    (IS_BROWSER ? window.devicePixelRatio || 1 : 1)
   restoreOwnStyle(canvas)
   const box = canvas.getBoundingClientRect()
   const layout = getComputedStyle(canvas)

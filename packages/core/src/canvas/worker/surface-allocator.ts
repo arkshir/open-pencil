@@ -1,6 +1,8 @@
 import type { CanvasKit, Surface } from '@open-pencil/canvaskit'
 import type { ColorProfile } from '@open-pencil/scene-graph'
 
+import { configurePresentation } from './presentation'
+
 type GrContext = NonNullable<ReturnType<CanvasKit['MakeGrContext']>>
 type WebGLHandle = ReturnType<CanvasKit['GetWebGLContext']>
 
@@ -69,12 +71,13 @@ export function createWebGL2WorkerSurfaceAllocator(): WorkerSurfaceAllocator {
   function wrap(
     surface: Surface,
     shared: SharedWebGLContext,
+    presentation: ColorProfile,
     sameContext: boolean
   ): WorkerAllocatedSurface {
     const allocated: WorkerAllocatedSurface = {
       surface,
       glContext: shared.glContext,
-      presentation: 'srgb',
+      presentation,
       sameContext,
       releaseContext() {
         releaseSharedWebGLContext(shared)
@@ -82,6 +85,10 @@ export function createWebGL2WorkerSurfaceAllocator(): WorkerSurfaceAllocator {
     }
     contexts.set(allocated, shared)
     return allocated
+  }
+
+  function surfaceColorSpace(ck: CanvasKit, presentation: ColorProfile) {
+    return presentation === 'display-p3' ? ck.ColorSpace.DISPLAY_P3 : ck.ColorSpace.SRGB
   }
 
   return {
@@ -102,20 +109,41 @@ export function createWebGL2WorkerSurfaceAllocator(): WorkerSurfaceAllocator {
         return null
       }
 
+      const presentation = configurePresentation(glContext, {
+        documentColorSpace: request.documentColorSpace,
+        wideGamutDisplay: request.wideGamutDisplay,
+        width,
+        height
+      })
+      if (!presentation) {
+        ck.deleteContext(handle)
+        return null
+      }
+
       const grContext = ck.MakeGrContext(handle)
       if (!grContext) {
         ck.deleteContext(handle)
         return null
       }
 
-      const surface = ck.MakeOnScreenGLSurface(grContext, width, height, ck.ColorSpace.SRGB)
+      const surface = ck.MakeOnScreenGLSurface(
+        grContext,
+        width,
+        height,
+        surfaceColorSpace(ck, presentation)
+      )
       if (!surface) {
         grContext.delete()
         ck.deleteContext(handle)
         return null
       }
 
-      return wrap(surface, { ck, grContext, handle, glContext, released: false }, false)
+      return wrap(
+        surface,
+        { ck, grContext, handle, glContext, released: false },
+        presentation,
+        false
+      )
     },
 
     resize(ck, current, request) {
@@ -128,9 +156,22 @@ export function createWebGL2WorkerSurfaceAllocator(): WorkerSurfaceAllocator {
       canvas.width = width
       canvas.height = height
 
-      const surface = ck.MakeOnScreenGLSurface(shared.grContext, width, height, ck.ColorSpace.SRGB)
+      const presentation = configurePresentation(shared.glContext, {
+        documentColorSpace: request.documentColorSpace,
+        wideGamutDisplay: request.wideGamutDisplay,
+        width,
+        height
+      })
+      if (!presentation) return null
+
+      const surface = ck.MakeOnScreenGLSurface(
+        shared.grContext,
+        width,
+        height,
+        surfaceColorSpace(ck, presentation)
+      )
       if (!surface) return null
-      return wrap(surface, shared, true)
+      return wrap(surface, shared, presentation, true)
     }
   }
 }

@@ -49,6 +49,14 @@ export {
   type WorkerRemoteTiledScene
 } from './remote-renderer'
 export {
+  bitmapDimensions,
+  configurePresentation,
+  hasFloatDrawingBuffer,
+  isHardwareRenderer,
+  type ColorManagedContext,
+  type PresentationRequest
+} from './presentation'
+export {
   createWebGL2WorkerSurfaceAllocator,
   type WorkerAllocatedSurface,
   type WorkerSurfaceAllocator,

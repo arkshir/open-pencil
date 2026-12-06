@@ -16,6 +16,7 @@ export function useCanvasResizeObserver({
 
   function cancelResize() {
     cancelAnimationFrame(resizeRaf)
+    resizeRaf = 0
   }
 
   function scheduleResize() {
@@ -27,11 +28,13 @@ export function useCanvasResizeObserver({
     })
   }
 
+  const ownerWindow = canvasRef.value?.ownerDocument.defaultView ?? undefined
+  const windowOption = ownerWindow ? { window: ownerWindow } : undefined
   // The canvas holds a size pinned to whole pixels, so its container tells when the page resizes.
-  useResizeObserver([canvasRef, () => canvasRef.value?.parentElement], scheduleResize)
+  useResizeObserver([canvasRef, () => canvasRef.value?.parentElement], scheduleResize, windowOption)
   // A move to a screen with another pixel ratio leaves the box as it was, so no resize reports it;
   // the bitmap is sized for the new ratio here instead of being stretched.
-  const { pixelRatio } = useDevicePixelRatio()
+  const { pixelRatio } = useDevicePixelRatio(windowOption)
   watch(pixelRatio, scheduleResize)
 
   return { cancelResize }

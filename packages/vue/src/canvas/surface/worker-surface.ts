@@ -46,6 +46,7 @@ export function createWorkerCanvasSurface({
   reportPresented,
   getPlaceholders,
   getTileMemory,
+  isWideGamutDisplay = supportsWideGamutPresentation,
   ensureLocalRenderer = true
 }: {
   editor: Editor
@@ -56,6 +57,7 @@ export function createWorkerCanvasSurface({
   reportPresented: (renderer: PresentingRenderer, ackedVersions?: RenderVersions) => void
   getPlaceholders: () => WorkerPlaceholders
   getTileMemory: () => WorkerTileMemory
+  isWideGamutDisplay?: () => boolean
   ensureLocalRenderer?: boolean
 }) {
   let host: CanvasWorkerHost | null = null
@@ -65,18 +67,64 @@ export function createWorkerCanvasSurface({
   let transferred = false
   let active = false
   let released = false
+  let pendingResize = false
+  let lastSuspended: boolean | null = null
   let lastWidth = 1
   let lastHeight = 1
   let lastDpr = 1
 
   function teardown() {
     active = false
+    pendingResize = false
+    lastSuspended = null
     stopWorkerErrors?.()
     stopWorkerErrors = null
     controller?.dispose()
     controller = null
     host?.dispose()
     host = null
+  }
+
+  function reportPresentation(next: ColorProfile | null) {
+    if (isDestroyed()) return
+    presentation = next
+    options?.onPresentation?.(next)
+  }
+
+  function completeAttach(
+    canvas: HTMLCanvasElement,
+    nextController: WorkerSceneController,
+    resolved: ColorProfile,
+    colorSpace: ColorProfile,
+    wideGamut: boolean
+  ) {
+    reportPresentation(resolved)
+    if (options?.layer !== 'overlays' && !editor.hasShaderRasterizer()) {
+      editor.setShaderRasterizer(createShaderRasterizer())
+    }
+    active = true
+    lastSuspended = false
+    if (released) {
+      nextController.release()
+    } else {
+      canvas.dataset.ready = '1'
+      flushDriftAfterMount(canvas, colorSpace, wideGamut)
+    }
+  }
+
+  function flushDriftAfterMount(
+    canvas: HTMLCanvasElement,
+    mountedColorSpace: ColorProfile,
+    mountedWideGamut: boolean
+  ) {
+    const currentDpr = canvas.ownerDocument.defaultView?.devicePixelRatio || lastDpr
+    const drifted =
+      pendingResize ||
+      currentDpr !== lastDpr ||
+      editor.graph.documentColorSpace !== mountedColorSpace ||
+      isWideGamutDisplay() !== mountedWideGamut
+    pendingResize = false
+    if (drifted) resize(canvas)
   }
 
   async function start(canvas: HTMLCanvasElement): Promise<WorkerSurfaceStartOutcome> {
@@ -164,14 +212,16 @@ export function createWorkerCanvasSurface({
 
     nextController.syncInitialDocument()
 
+    const attachColorSpace = editor.graph.documentColorSpace
+    const attachWideGamut = isWideGamutDisplay()
     try {
       const result = await nextController.attach({
         canvas: offscreen,
-        width: measured.pixelWidth,
-        height: measured.pixelHeight,
+        width: measured.width,
+        height: measured.height,
         dpr: measured.dpr,
-        documentColorSpace: editor.graph.documentColorSpace,
-        wideGamutDisplay: supportsWideGamutPresentation(),
+        documentColorSpace: attachColorSpace,
+        wideGamutDisplay: attachWideGamut,
         placeholders,
         memory: getTileMemory()
       })
@@ -179,19 +229,10 @@ export function createWorkerCanvasSurface({
         teardown()
         return 'aborted'
       }
-      presentation = result.presentation
-      options?.onPresentation?.(result.presentation)
-      if (options?.layer !== 'overlays' && !editor.hasShaderRasterizer()) {
-        editor.setShaderRasterizer(createShaderRasterizer())
-      }
-      active = true
-      if (released) {
-        nextController.release()
-      } else {
-        canvas.dataset.ready = '1'
-      }
+      completeAttach(canvas, nextController, result.presentation, attachColorSpace, attachWideGamut)
       return 'started'
     } catch (error) {
+      reportPresentation(null)
       canvas.dataset.surfaceError = 'webgl'
       teardown()
       throw error
@@ -200,28 +241,37 @@ export function createWorkerCanvasSurface({
 
   function renderNow() {
     if (!controller || !active || released || isDestroyed()) return
-    controller.sendFrame(lastWidth, lastHeight, lastDpr, options?.shouldSuspendRender?.() === true)
+    const suspended = options?.shouldSuspendRender?.() === true
+    lastSuspended = suspended
+    controller.sendFrame(lastWidth, lastHeight, lastDpr, suspended)
   }
 
   function resize(canvas: HTMLCanvasElement) {
-    if (!controller || !active || released || isDestroyed()) return
+    if (isDestroyed() || released) return
+    if (!controller || !active) {
+      if (transferred) pendingResize = true
+      return
+    }
+    pendingResize = false
     const measured = measureAndPinCanvas(canvas, editor, options?.onViewportResize)
     placeOrigin(measured.origin)
     lastWidth = measured.width
     lastHeight = measured.height
     lastDpr = measured.dpr
     controller.resize({
-      width: measured.pixelWidth,
-      height: measured.pixelHeight,
+      width: measured.width,
+      height: measured.height,
       dpr: measured.dpr,
       documentColorSpace: editor.graph.documentColorSpace,
-      wideGamutDisplay: supportsWideGamutPresentation()
+      wideGamutDisplay: isWideGamutDisplay()
     })
     renderNow()
   }
 
   function setSuspended(suspended: boolean) {
     if (!controller || !active || released || isDestroyed()) return
+    if (lastSuspended === suspended) return
+    lastSuspended = suspended
     controller.setSuspended(suspended)
   }
 
@@ -253,23 +303,29 @@ export function createWorkerCanvasSurface({
     lastWidth = measured.width
     lastHeight = measured.height
     lastDpr = measured.dpr
+    const restoreColorSpace = editor.graph.documentColorSpace
+    const restoreWideGamut = isWideGamutDisplay()
     try {
       const result = await controller.restore({
-        width: measured.pixelWidth,
-        height: measured.pixelHeight,
+        width: measured.width,
+        height: measured.height,
         dpr: measured.dpr,
-        documentColorSpace: editor.graph.documentColorSpace,
-        wideGamutDisplay: supportsWideGamutPresentation(),
+        documentColorSpace: restoreColorSpace,
+        wideGamutDisplay: restoreWideGamut,
         placeholders: getPlaceholders(),
         memory: getTileMemory()
       })
       if (!isLive()) return false
+      lastSuspended = false
       presentation = result.presentation
       options?.onPresentation?.(result.presentation)
       canvas.dataset.ready = '1'
+      flushDriftAfterMount(canvas, restoreColorSpace, restoreWideGamut)
       return true
     } catch (error) {
       if (!isDestroyed()) {
+        presentation = null
+        options?.onPresentation?.(null)
         canvas.dataset.surfaceError = 'webgl'
         options?.onFailed?.(error)
       }

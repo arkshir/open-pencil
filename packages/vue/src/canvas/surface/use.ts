@@ -48,6 +48,7 @@ export function useCanvas(
     setCanvasKit: (value) => {
       ck = value
     },
+    shouldSuspendRender: options?.shouldSuspendRender,
     onReady: options?.onReady,
     onFailed: options?.onFailed
   })

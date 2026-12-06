@@ -1,4 +1,4 @@
-import { useDocumentVisibility } from '@vueuse/core'
+import { useDocumentVisibility, useMediaQuery } from '@vueuse/core'
 import { onActivated, onDeactivated, onScopeDispose, watch } from 'vue'
 import type { Ref } from 'vue'
 
@@ -52,7 +52,8 @@ export function createCanvasSurfaceManager({
   options,
   getCanvasKit,
   isDestroyed,
-  shouldShowRulers
+  shouldShowRulers,
+  isWideGamutDisplay = supportsWideGamutPresentation
 }: {
   editor: Editor
   canvasRef: { value: HTMLCanvasElement | null }
@@ -60,6 +61,7 @@ export function createCanvasSurfaceManager({
   getCanvasKit: () => CanvasKit | null
   isDestroyed: () => boolean
   shouldShowRulers: () => boolean
+  isWideGamutDisplay?: () => boolean
 }) {
   const state: SurfaceManagerState = {
     renderer: null,
@@ -205,7 +207,8 @@ export function createCanvasSurfaceManager({
     placeOrigin: (point) => origin.place(point),
     reportPresented,
     getPlaceholders: currentPlaceholders,
-    getTileMemory: currentTileMemory
+    getTileMemory: currentTileMemory,
+    isWideGamutDisplay
   })
 
   /** UI floating over the canvas this frame, which edge-pinned overlays avoid. */
@@ -218,11 +221,16 @@ export function createCanvasSurfaceManager({
     return renderer.tiledScenePending || renderer.tiledSceneBackgroundPending
   }
 
+  function renderWorkerNow() {
+    workerSurface.renderNow()
+    renderLoop.markRendered()
+    if (options?.shouldSuspendRender?.() === true) renderLoop.markDirty()
+  }
+
   function renderNow() {
     if (isDestroyed()) return
     if (workerSurface.isActive()) {
-      workerSurface.renderNow()
-      renderLoop.markRendered()
+      renderWorkerNow()
       return
     }
     if (!state.renderer) return
@@ -291,7 +299,7 @@ export function createCanvasSurfaceManager({
   }
 
   const wantsWideGamut = () =>
-    editor.graph.documentColorSpace === 'display-p3' && supportsWideGamutPresentation()
+    editor.graph.documentColorSpace === 'display-p3' && isWideGamutDisplay()
 
   /** A P3 document needs the P3 surface, and vice versa; documents arrive after mount. */
   function refreshPresentation() {
@@ -301,7 +309,12 @@ export function createCanvasSurfaceManager({
     const currentPresentation = workerSurface.isTransferred()
       ? workerSurface.getPresentation()
       : state.presentation
-    if (wantsWideGamut() === (currentPresentation === 'display-p3')) return
+    if (
+      currentPresentation !== null &&
+      wantsWideGamut() === (currentPresentation === 'display-p3')
+    ) {
+      return
+    }
     if (workerSurface.isTransferred()) {
       workerSurface.resize(canvas)
       return
@@ -371,6 +384,8 @@ export function createCanvasSurfaceManager({
     restore,
     destroy,
     markDirty: () => renderLoop.markDirty(),
+    setSuspended: workerSurface.setSuspended,
+    refreshPresentation,
     applyTileMemory,
     getRenderer: () => state.renderer,
     getPresentation: () =>
@@ -384,6 +399,7 @@ export function useCanvasSurfaceLifecycle({
   setCanvasKit,
   getCanvasKitValue,
   lifecycle,
+  shouldSuspendRender,
   onReady,
   onFailed
 }: {
@@ -392,6 +408,7 @@ export function useCanvasSurfaceLifecycle({
   setCanvasKit: (ck: CanvasKit | null) => void
   getCanvasKitValue: () => CanvasKit | null
   lifecycle: { destroyed: boolean }
+  shouldSuspendRender?: () => boolean
   onReady?: () => void
   onFailed?: (error: unknown) => void
 }) {
@@ -413,8 +430,23 @@ export function useCanvasSurfaceLifecycle({
     resizeCanvas: surface.resizeCanvas
   })
 
+  const ownerWindow = canvasRef.value?.ownerDocument.defaultView ?? undefined
+  const ownerDocument = canvasRef.value?.ownerDocument ?? undefined
   // A hidden page draws nothing, so its tiles shrink to what it showed last until it is back.
-  watch(useDocumentVisibility(), () => surface.applyTileMemory())
+  watch(useDocumentVisibility(ownerDocument ? { document: ownerDocument } : undefined), () =>
+    surface.applyTileMemory()
+  )
+  // Moving between an sRGB display and a Display-P3 display can happen without a DPR change.
+  watch(useMediaQuery('(color-gamut: p3)', ownerWindow ? { window: ownerWindow } : undefined), () =>
+    surface.refreshPresentation()
+  )
+  // Forward reactive suspension toggles immediately so autonomous worker background frames pause.
+  if (shouldSuspendRender) {
+    watch(
+      () => shouldSuspendRender(),
+      (suspended) => surface.setSuspended(suspended)
+    )
+  }
 
   // An editor kept hidden, as a tab another tab replaced, gives its GPU memory back until shown.
   onDeactivated(() => {

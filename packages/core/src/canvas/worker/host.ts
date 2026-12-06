@@ -37,7 +37,7 @@ export interface WorkerSurfaceEventHandlers {
   onError?: (error: Error) => void
 }
 
-/** Parameters for attaching an `OffscreenCanvas` (or headless `null` target) to the worker. */
+/** Parameters for attaching an `OffscreenCanvas` (or headless `null` target) to the worker. `width` and `height` are CSS pixels; the worker sizes the bitmap to `Math.max(1, Math.round(extent * dpr))`. */
 export interface WorkerAttachSurfaceParams {
   surfaceId: string
   documentId: string
@@ -52,7 +52,7 @@ export interface WorkerAttachSurfaceParams {
   signal?: AbortSignal
 }
 
-/** Parameters for restoring a retained surface after `releaseSurface`. */
+/** Parameters for restoring a retained surface after `releaseSurface`. `width` and `height` are CSS pixels. */
 export interface WorkerRestoreSurfaceParams {
   surfaceId: string
   width: number
@@ -65,7 +65,7 @@ export interface WorkerRestoreSurfaceParams {
   signal?: AbortSignal
 }
 
-/** Parameters for resizing an active worker surface. */
+/** Parameters for resizing an active worker surface. `width` and `height` are CSS pixels. */
 export interface WorkerResizeSurfaceParams {
   surfaceId: string
   width: number

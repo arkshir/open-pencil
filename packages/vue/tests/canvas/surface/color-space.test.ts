@@ -1,8 +1,7 @@
 import { expect, test } from 'bun:test'
 
+import { configurePresentation, isHardwareRenderer } from '@open-pencil/core/canvas/worker'
 import type { ColorProfile } from '@open-pencil/scene-graph'
-
-import { configurePresentation, isHardwareRenderer } from '#vue/canvas/surface/color-space'
 
 const RGBA8 = 32856
 const RGBA16F = 34842

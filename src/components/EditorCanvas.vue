@@ -25,7 +25,11 @@ import { useEyedropperLoupe } from '@open-pencil/vue/canvas/eyedropper'
 import { useCanvasIssueMarkers } from '@open-pencil/vue/canvas/issues'
 import { useCanvasVirtualReference } from '@open-pencil/vue/canvas/overlays'
 import { useCanvasStatusLabels } from '@open-pencil/vue/canvas/statuses'
-import { useCanvas } from '@open-pencil/vue/canvas/surface'
+import {
+  isSameViewportTransform,
+  resolveOverlayRenderState,
+  useCanvas
+} from '@open-pencil/vue/canvas/surface'
 import { useTextEdit } from '@open-pencil/vue/canvas/text-edit'
 import { toolCursor } from '@open-pencil/vue/editor/tool-cursor'
 import { useViewportKind } from '@open-pencil/vue/editor/viewport-kind'
@@ -100,10 +104,31 @@ const shouldSuspendRender = () =>
   store.state.preparation.kind !== 'font-retry' &&
   store.state.preparation.phase !== 'preparing-render'
 
-/** The pan and zoom of the scene's last drawn frame, which preview islands follow. */
+/** The pan and zoom of the scene's last drawn frame, which DOM overlays and navigating chrome follow. */
 const drawnView = shallowRef<ViewportTransform | null>(null)
 /** Where popovers on the canvas are placed: the drawn frame, or the live view before one is drawn. */
 const overlayView = computed(() => drawnView.value ?? paneView.value)
+let overlayHeldAtDrawn = false
+let renderOverlays = (): void => undefined
+let activeDragType = (): string | null => null
+
+watch(
+  () => paneView.value.currentPageId,
+  () => {
+    drawnView.value = null
+    overlayHeldAtDrawn = false
+  }
+)
+
+const getOverlayRenderState = () => {
+  const live = getRenderState ? getRenderState() : store.state
+  const resolved = resolveOverlayRenderState(live, drawnView.value, {
+    dragType: activeDragType(),
+    interactive: store.isInteractiveEditing()
+  })
+  overlayHeldAtDrawn = resolved !== live
+  return resolved
+}
 
 // The tab's scene is presented only here once the canvas can draw, so waiting for it times out
 // only while it is shown and drawing, not while the renderer and its fonts download.
@@ -121,7 +146,9 @@ useCanvas(sceneCanvasRef, store, {
   layer: 'scene',
   worker: sceneWorkerMode,
   onFrame: (view) => {
+    if (isSameViewportTransform(drawnView.value, view)) return
     drawnView.value = view
+    if (overlayHeldAtDrawn) renderOverlays()
   },
   onReady: canvasReady,
   onFailed: (error) =>
@@ -138,6 +165,7 @@ useCanvas(sceneCanvasRef, store, {
   }
 })
 const {
+  render: scheduleOverlayRender,
   getRenderer: getOverlayRenderer,
   hitTestSectionTitle,
   hitTestComponentLabel,
@@ -158,9 +186,10 @@ const {
   },
   getOverlayObstacles: () => canvasOverlayObstacles(canvasRef.value),
   shouldSuspendRender,
-  getRenderState,
+  getRenderState: getOverlayRenderState,
   onViewportResize
 })
+renderOverlays = scheduleOverlayRender
 const { selectAtContextPoint, contextTarget } = createCanvasContextSelection(
   canvasRef,
   store,
@@ -190,6 +219,7 @@ const {
   () => isActivePane.value,
   () => appPreferences.value.navigation.zoomSpeed
 )
+activeDragType = () => drag.value?.type ?? null
 
 watch(isActivePane, (active) => {
   if (!active) cleanupInteractions()

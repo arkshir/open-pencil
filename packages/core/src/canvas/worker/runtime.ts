@@ -7,10 +7,17 @@ import { getCanvasKit, setCanvasKitLocator } from '#core/canvaskit'
 import { fontManager } from '#core/text/font/manager'
 
 import {
+  bitmapDimensions,
+  resizeWorkerSurface,
+  shouldEmitFrameAck,
+  syncSurfaceDocumentColorSpace
+} from './presentation'
+import {
   parseWorkerCommand,
   type CanvasWorkerEndpoint,
   type WorkerCommand,
   type WorkerEvent,
+  type WorkerFrameAck,
   type WorkerPlaceholders,
   type WorkerRenderState,
   type WorkerRuntimeAssets,
@@ -58,6 +65,10 @@ interface WorkerSurfaceRecord {
   allocated: WorkerAllocatedSurface | null
   renderer: SkiaRenderer | null
   latestRender: PendingRender | null
+  lastAck: WorkerFrameAck | null
+  width: number
+  height: number
+  dpr: number
   documentColorSpace: ColorProfile
   wideGamutDisplay: boolean
   placeholders: WorkerPlaceholders
@@ -173,6 +184,7 @@ export function createCanvasWorkerRuntime(
       return
     }
 
+    const wasDirty = record.dirty
     record.dirty = false
     try {
       const editorState = hydrateWorkerRenderState(pending.state)
@@ -187,7 +199,7 @@ export function createCanvasWorkerRuntime(
         pending.state.interactive,
         pending.state.dpr
       )
-      post({
+      const ack: WorkerFrameAck = {
         type: 'frame-ack',
         surfaceId: record.surfaceId,
         pageId: pending.state.currentPageId,
@@ -206,7 +218,9 @@ export function createCanvasWorkerRuntime(
         tiledSceneBackgroundPending: renderer.tiledSceneBackgroundPending,
         visibleTileProgress: renderer.tiledScene.visibleTileProgress,
         hasPendingWork: renderer.tiledScene.hasPendingWork()
-      })
+      }
+      if (shouldEmitFrameAck(record.lastAck, ack, wasDirty)) post(ack)
+      record.lastAck = ack
       if (hasPendingTileWork(renderer)) {
         requestSurfaceFrame(record)
       }
@@ -226,6 +240,7 @@ export function createCanvasWorkerRuntime(
     const allocated = record.allocated
     record.renderer = null
     record.allocated = null
+    record.lastAck = null
     if (renderer && !renderer.isDestroyed()) renderer.destroy()
     allocated?.releaseContext()
   }
@@ -234,9 +249,13 @@ export function createCanvasWorkerRuntime(
     record: WorkerSurfaceRecord,
     requestId: number,
     width: number,
-    height: number
+    height: number,
+    dpr: number
   ): Promise<void> {
     unmountSurface(record)
+    record.width = width
+    record.height = height
+    record.dpr = dpr
     const generation = record.generation
     if (!ck) {
       post({
@@ -248,10 +267,11 @@ export function createCanvasWorkerRuntime(
       return
     }
 
+    const bitmap = bitmapDimensions(width, height, dpr)
     const allocated = surfaceAllocator.create(ck, {
       canvas: record.canvas,
-      width,
-      height,
+      width: bitmap.width,
+      height: bitmap.height,
       documentColorSpace: record.documentColorSpace,
       wideGamutDisplay: record.wideGamutDisplay
     })
@@ -337,6 +357,7 @@ export function createCanvasWorkerRuntime(
     documents.set(command.documentId, { graph, revision: command.documentRevision })
     for (const record of surfaces.values()) {
       if (record.documentId !== command.documentId || !record.renderer) continue
+      syncSurfaceDocumentColorSpace(ck, surfaceAllocator, record, graph.documentColorSpace, post)
       record.renderer.tiledScene.invalidateStructure()
       record.renderer.invalidateAllPictures()
       record.dirty = true
@@ -359,6 +380,10 @@ export function createCanvasWorkerRuntime(
       allocated: null,
       renderer: null,
       latestRender: null,
+      lastAck: null,
+      width: command.width,
+      height: command.height,
+      dpr: command.dpr,
       documentColorSpace: command.documentColorSpace,
       wideGamutDisplay: command.wideGamutDisplay,
       placeholders: command.placeholders ?? {
@@ -373,7 +398,7 @@ export function createCanvasWorkerRuntime(
       disposed: false
     }
     surfaces.set(command.surfaceId, record)
-    void mountSurface(record, command.requestId, command.width, command.height)
+    void mountSurface(record, command.requestId, command.width, command.height, command.dpr)
   }
 
   function handleRestoreSurface(
@@ -393,49 +418,14 @@ export function createCanvasWorkerRuntime(
     record.wideGamutDisplay = command.wideGamutDisplay
     if (command.placeholders) record.placeholders = command.placeholders
     if (command.memory) record.memory = command.memory
-    void mountSurface(record, command.requestId, command.width, command.height)
+    void mountSurface(record, command.requestId, command.width, command.height, command.dpr)
   }
 
   function handleResizeSurface(command: Extract<WorkerCommand, { type: 'resize-surface' }>): void {
     const record = surfaces.get(command.surfaceId)
-    if (!ck || !record || record.disposed || !record.renderer || !record.allocated) return
-
-    if (command.documentColorSpace) record.documentColorSpace = command.documentColorSpace
-    if (command.wideGamutDisplay !== undefined) record.wideGamutDisplay = command.wideGamutDisplay
-
-    const request = {
-      canvas: record.canvas,
-      width: command.width,
-      height: command.height,
-      documentColorSpace: record.documentColorSpace,
-      wideGamutDisplay: record.wideGamutDisplay
+    if (record && resizeWorkerSurface(ck, surfaceAllocator, record, command, post)) {
+      requestSurfaceFrame(record)
     }
-    const previous = record.allocated
-    const next =
-      surfaceAllocator.resize?.(ck, previous, request) ?? surfaceAllocator.create(ck, request)
-    if (!next) {
-      post({ type: 'surface-presentation', surfaceId: record.surfaceId, presentation: null })
-      post({
-        type: 'worker-error',
-        surfaceId: record.surfaceId,
-        error: 'Failed to resize WebGL2 surface in the render worker'
-      })
-      return
-    }
-
-    record.renderer.presentationColorSpace = next.presentation
-    record.renderer.replaceSurface(next.surface, { sameContext: next.sameContext })
-    if (!next.sameContext) previous.releaseContext()
-    record.allocated = next
-    if (next.presentation !== previous.presentation) {
-      post({
-        type: 'surface-presentation',
-        surfaceId: record.surfaceId,
-        presentation: next.presentation
-      })
-    }
-    record.dirty = true
-    requestSurfaceFrame(record)
   }
 
   function activeSurface(surfaceId: string): WorkerSurfaceRecord | null {
@@ -455,6 +445,10 @@ export function createCanvasWorkerRuntime(
   function handleRender(command: Extract<WorkerCommand, { type: 'render' }>): void {
     const record = activeSurface(command.surfaceId)
     if (!record) return
+    record.renderer?.tiledScene.cancelStaleJobs(
+      command.state.navigation.generation,
+      command.state.canvasVersion
+    )
     record.latestRender = {
       documentRevision: command.documentRevision,
       frameSequence: command.frameSequence,
