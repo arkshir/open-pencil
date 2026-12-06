@@ -2,7 +2,8 @@ import type { TransientCanvasPreview } from '#core/canvas/renderer/transient-pre
 import type {
   RemoteCanvasRenderer,
   RemoteRendererProfiler,
-  RemoteTiledScene
+  RemoteTiledScene,
+  TransientPreviewStore
 } from '#core/editor/renderers'
 
 import type { WorkerFrameAck } from './protocol'
@@ -27,6 +28,9 @@ export interface RemoteSceneRendererOptions {
   connectorLabelPlaceholder?: string | null
   onProfilerVisibilityChange?: (visible: boolean) => void
   onForgetImage?: (hash: string) => void
+  onTransientPreviewSet?: (id: string, preview: TransientCanvasPreview) => void
+  onTransientPreviewDelete?: (id: string) => void
+  onTransientPreviewClear?: () => void
 }
 
 /**
@@ -64,9 +68,39 @@ export interface RemoteSceneRendererHandle extends RemoteCanvasRenderer {
 export function createRemoteSceneRenderer(
   options: RemoteSceneRendererOptions
 ): RemoteSceneRendererHandle {
-  const { surfaceId, onProfilerVisibilityChange, onForgetImage } = options
+  const {
+    surfaceId,
+    onProfilerVisibilityChange,
+    onForgetImage,
+    onTransientPreviewSet,
+    onTransientPreviewDelete,
+    onTransientPreviewClear
+  } = options
   const tracksSceneSettlement = options.tracksSceneSettlement ?? true
-  const transientPreviews = new Map<string, TransientCanvasPreview>()
+  const previewEntries = new Map<string, TransientCanvasPreview>()
+  const transientPreviews: TransientPreviewStore = {
+    get size() {
+      return previewEntries.size
+    },
+    get: (id) => previewEntries.get(id),
+    has: (id) => previewEntries.has(id),
+    set(id, preview) {
+      previewEntries.set(id, preview)
+      onTransientPreviewSet?.(id, preview)
+      return previewEntries
+    },
+    delete(id) {
+      if (!previewEntries.delete(id)) return false
+      onTransientPreviewDelete?.(id)
+      return true
+    },
+    clear() {
+      if (previewEntries.size === 0) return
+      previewEntries.clear()
+      onTransientPreviewClear?.()
+    },
+    [Symbol.iterator]: () => previewEntries[Symbol.iterator]()
+  }
 
   let latestSentRevision = 0
   let latestSentNavigationGeneration = 0

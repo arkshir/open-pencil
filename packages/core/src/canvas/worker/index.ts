@@ -2,6 +2,7 @@ export {
   colorProfileSchema,
   colorSchema,
   documentKindSchema,
+  motionPlayheadSchema,
   navigationPhaseSchema,
   navigationStateSchema,
   previewMotionSchema,
@@ -11,6 +12,7 @@ export {
   workerCommandSchema,
   workerEventSchema,
   workerGraphSnapshotSchema,
+  workerLiveImageFrameSchema,
   workerPlaceholdersSchema,
   workerRenderStateSchema,
   workerRuntimeAssetsSchema,
@@ -29,10 +31,14 @@ export {
   type WorkerEvent,
   type WorkerFrameAck,
   type WorkerGraphSnapshot,
+  type WorkerLiveImageFrame,
+  type WorkerMotionPlayhead,
   type WorkerPlaceholders,
   type WorkerRenderState,
   type WorkerRuntimeAssets,
-  type WorkerTileMemory
+  type WorkerSetLiveImageCommand,
+  type WorkerTileMemory,
+  type WorkerTransientPreviewCommand
 } from './protocol'
 export {
   captureWorkerGraphSnapshot,
@@ -75,6 +81,8 @@ export {
   type WorkerRenderParams,
   type WorkerResizeSurfaceParams,
   type WorkerRestoreSurfaceParams,
+  type WorkerSetLiveImageParams,
+  type WorkerSetTransientPreviewParams,
   type WorkerSurfaceEventHandlers
 } from './host'
 export {

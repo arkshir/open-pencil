@@ -178,6 +178,7 @@ export interface ResizableWorkerSurface {
   dpr: number
   documentColorSpace: ColorProfile
   wideGamutDisplay: boolean
+  liveImages?: { reset(): void }
   dirty: boolean
   disposed: boolean
 }
@@ -241,7 +242,10 @@ export function resizeWorkerSurface(
 
   record.renderer.presentationColorSpace = next.presentation
   record.renderer.replaceSurface(next.surface, { sameContext: next.sameContext })
-  if (!next.sameContext) previous.releaseContext()
+  if (!next.sameContext) {
+    record.liveImages?.reset()
+    previous.releaseContext()
+  }
   record.allocated = next
   record.lastAck = null
   const inputsChanged =
@@ -318,5 +322,5 @@ export function shouldEmitFrameAck(
   ) {
     return true
   }
-  return previous.tiledSceneBackgroundPending !== next.tiledSceneBackgroundPending
+  return !(previous.tiledSceneBackgroundPending && next.tiledSceneBackgroundPending)
 }

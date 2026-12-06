@@ -14,16 +14,16 @@ const finiteNumberSchema = v.pipe(v.number(), v.finite())
 const positiveNumberSchema = v.pipe(v.number(), v.finite(), v.gtValue(0))
 const nonNegativeNumberSchema = v.pipe(v.number(), v.finite(), v.minValue(0))
 const nonNegativeIntSchema = v.pipe(v.number(), v.integer(), v.minValue(0))
+const positiveIntSchema = v.pipe(v.number(), v.integer(), v.gtValue(0))
 
 const sceneNodeEntrySchema = v.tuple([
   v.string(),
   v.custom<SceneNode>((value) => isRecord(value) && typeof value.id === 'string')
 ])
 
-const imageEntrySchema = v.tuple([
-  v.string(),
-  v.custom<Uint8Array>((value) => value instanceof Uint8Array)
-])
+const uint8ArraySchema = v.custom<Uint8Array>((value) => value instanceof Uint8Array)
+
+const imageEntrySchema = v.tuple([v.string(), uint8ArraySchema])
 
 const variableEntrySchema = v.tuple([
   v.string(),
@@ -43,6 +43,31 @@ const enabledLibraryEntrySchema = v.tuple([
 const offscreenCanvasSchema = v.custom<OffscreenCanvas>(
   (value) => typeof OffscreenCanvas !== 'undefined' && value instanceof OffscreenCanvas
 )
+
+const imageBitmapSchema = v.custom<ImageBitmap>(
+  (value) => typeof ImageBitmap !== 'undefined' && value instanceof ImageBitmap
+)
+
+/** Live shader frame transferred as an `ImageBitmap` or RGBA_8888 pixel buffer fallback. */
+export const workerLiveImageFrameSchema = v.variant('kind', [
+  v.object({
+    kind: v.literal('bitmap'),
+    bitmap: imageBitmapSchema
+  }),
+  v.pipe(
+    v.object({
+      kind: v.literal('rgba'),
+      width: positiveIntSchema,
+      height: positiveIntSchema,
+      pixels: uint8ArraySchema,
+      alphaType: v.optional(v.picklist(['premul', 'unpremul']))
+    }),
+    v.check(
+      (frame) => frame.pixels.byteLength === frame.width * frame.height * 4,
+      'RGBA pixel buffer length must equal width * height * 4'
+    )
+  )
+])
 
 /** Plain `ViewportTransform` boundary schema. */
 export const viewportTransformSchema = v.object({
@@ -79,6 +104,34 @@ export const documentKindSchema = v.picklist(['design', 'slides', 'board'])
 export const rotationPreviewSchema = v.object({
   nodeId: v.string(),
   angle: finiteNumberSchema
+})
+
+const vectorPointSchema = v.object({
+  x: finiteNumberSchema,
+  y: finiteNumberSchema
+})
+
+const motionTransformSchema = v.object({
+  x: finiteNumberSchema,
+  y: finiteNumberSchema,
+  rotation: finiteNumberSchema,
+  scaleX: finiteNumberSchema,
+  scaleY: finiteNumberSchema
+})
+
+const heldMotionSchema = v.object({
+  base: v.custom<Partial<SceneNode>>((value) => isRecord(value)),
+  fields: v.custom<Partial<SceneNode>>((value) => isRecord(value)),
+  transform: motionTransformSchema,
+  grip: vectorPointSchema
+})
+
+/** Plain `MotionPlayhead` boundary schema. */
+export const motionPlayheadSchema = v.object({
+  frameId: v.string(),
+  time: nonNegativeNumberSchema,
+  playing: v.boolean(),
+  held: v.optional(v.record(v.string(), heldMotionSchema))
 })
 
 /** Plain `PreviewMotion` clock schema. */
@@ -147,6 +200,8 @@ export const workerRenderStateSchema = v.object({
   editingTextId: v.nullable(v.string()),
   showPixelGrid: v.optional(v.boolean()),
   rotationPreview: v.nullable(rotationPreviewSchema),
+  motionPlayhead: v.nullable(motionPlayheadSchema),
+  timeOriginOffsetMs: v.optional(finiteNumberSchema),
   interactive: v.boolean(),
   showRulers: v.boolean(),
   readOnly: v.boolean(),
@@ -243,6 +298,31 @@ export const workerCommandSchema = v.variant('type', [
     visible: v.boolean()
   }),
   v.object({
+    type: v.literal('set-transient-preview'),
+    surfaceId: v.string(),
+    id: v.string(),
+    pageId: v.string(),
+    bytes: uint8ArraySchema,
+    replaceId: v.optional(v.string()),
+    insertIndex: v.optional(nonNegativeIntSchema)
+  }),
+  v.object({
+    type: v.literal('delete-transient-preview'),
+    surfaceId: v.string(),
+    id: v.string()
+  }),
+  v.object({
+    type: v.literal('clear-transient-previews'),
+    surfaceId: v.string()
+  }),
+  v.object({
+    type: v.literal('set-live-image'),
+    surfaceId: v.string(),
+    hash: v.string(),
+    nodeIds: v.array(v.string()),
+    frame: v.nullable(workerLiveImageFrameSchema)
+  }),
+  v.object({
     type: v.literal('dispose')
   })
 ])
@@ -294,6 +374,11 @@ export const workerEventSchema = v.variant('type', [
     tiledSceneBackgroundPending: v.boolean(),
     visibleTileProgress: nonNegativeIntSchema,
     hasPendingWork: v.boolean()
+  }),
+  v.object({
+    type: v.literal('live-image-fallback'),
+    surfaceId: v.string(),
+    hash: v.string()
   }),
   v.object({
     type: v.literal('worker-error'),

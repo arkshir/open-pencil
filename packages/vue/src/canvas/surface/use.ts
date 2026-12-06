@@ -63,6 +63,7 @@ export function useCanvas(
     useShaderPlayback({
       editor,
       getRenderer: surface.getRenderer,
+      getWorkerSink: surface.getWorkerLiveImageSink,
       getView: () => options?.getRenderState?.() ?? editor.state,
       getViewport: () => ({ width: viewport.width.value, height: viewport.height.value }),
       onPage: () => onPage.value,
