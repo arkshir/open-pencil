@@ -72,6 +72,17 @@ export function createWorkerCanvasSurface({
   let lastHeight = 1
   let lastDpr = 1
 
+  function syncLatestPlaceholders(target: WorkerSceneController, sent: WorkerPlaceholders): void {
+    const latest = getPlaceholders()
+    if (
+      latest.stickyPlaceholder === sent.stickyPlaceholder &&
+      latest.connectorLabelPlaceholder === sent.connectorLabelPlaceholder
+    ) {
+      return
+    }
+    target.setPlaceholders(latest)
+  }
+
   function teardown() {
     active = false
     stopWorkerErrors?.()
@@ -194,6 +205,7 @@ export function createWorkerCanvasSurface({
       if (released) {
         nextController.release()
       } else {
+        syncLatestPlaceholders(nextController, placeholders)
         canvas.dataset.ready = '1'
       }
       return 'started'
@@ -259,6 +271,7 @@ export function createWorkerCanvasSurface({
     lastWidth = measured.width
     lastHeight = measured.height
     lastDpr = measured.dpr
+    const placeholders = getPlaceholders()
     try {
       const result = await controller.restore({
         width: measured.pixelWidth,
@@ -266,10 +279,11 @@ export function createWorkerCanvasSurface({
         dpr: measured.dpr,
         documentColorSpace: editor.graph.documentColorSpace,
         wideGamutDisplay: supportsWideGamutPresentation(),
-        placeholders: getPlaceholders(),
+        placeholders,
         memory: getTileMemory()
       })
       if (!isLive()) return false
+      syncLatestPlaceholders(controller, placeholders)
       presentation = result.presentation
       options?.onPresentation?.(result.presentation)
       canvas.dataset.ready = '1'

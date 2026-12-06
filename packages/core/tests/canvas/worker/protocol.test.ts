@@ -215,4 +215,92 @@ describe('canvas worker protocol and snapshots', () => {
       })
     ).toBeNull()
   })
+
+  test('validates sync-fonts, update-blocked-nodes, and set-document blockedNodeIds while rejecting malformed font payloads', () => {
+    const syncFonts = parseWorkerCommand({
+      type: 'sync-fonts',
+      update: {
+        files: [{ fileId: 1, data: new ArrayBuffer(8) }],
+        faces: [
+          {
+            family: 'Inter',
+            style: 'Regular',
+            fileId: 1,
+            source: 'bundled',
+            inferred: false,
+            familyReplaced: false,
+            shards: [{ fileId: 1, replaced: false, order: 0 }]
+          }
+        ],
+        missingFaces: [{ family: 'Missing', style: 'Bold' }],
+        cjkFallbackFamilies: ['Noto Sans SC'],
+        arabicFallbackFamilies: ['Noto Naskh Arabic']
+      }
+    })
+    expect(syncFonts?.type).toBe('sync-fonts')
+
+    expect(
+      parseWorkerCommand({
+        type: 'sync-fonts',
+        update: { files: [{ fileId: -1, data: new ArrayBuffer(8) }], faces: [] }
+      })
+    ).toBeNull()
+    expect(
+      parseWorkerCommand({
+        type: 'sync-fonts',
+        update: { files: [{ fileId: 1, data: 'not-a-buffer' }], faces: [] }
+      })
+    ).toBeNull()
+    expect(
+      parseWorkerCommand({
+        type: 'sync-fonts',
+        update: {
+          files: [],
+          faces: [
+            {
+              family: 'Inter',
+              style: 'Regular',
+              fileId: 1,
+              source: 'bogus-source',
+              inferred: false,
+              familyReplaced: false,
+              shards: []
+            }
+          ]
+        }
+      })
+    ).toBeNull()
+
+    const blocked = parseWorkerCommand({
+      type: 'update-blocked-nodes',
+      documentId: 'doc-1',
+      documentRevision: 3,
+      block: ['n1'],
+      unblock: ['n2']
+    })
+    expect(blocked?.type).toBe('update-blocked-nodes')
+    expect(
+      parseWorkerCommand({
+        type: 'update-blocked-nodes',
+        documentId: 'doc-1',
+        documentRevision: -1,
+        block: [],
+        unblock: []
+      })
+    ).toBeNull()
+
+    const graph = new SceneGraph()
+    const { snapshot } = captureWorkerGraphSnapshot(graph)
+    const setDoc = parseWorkerCommand({
+      type: 'set-document',
+      documentId: 'doc-1',
+      documentRevision: 1,
+      snapshot,
+      blockedNodeIds: ['t1', 't2']
+    })
+    expect(setDoc?.type).toBe('set-document')
+    if (setDoc?.type === 'set-document') {
+      expect(setDoc.blockedNodeIds).toEqual(['t1', 't2'])
+    }
+  })
 })

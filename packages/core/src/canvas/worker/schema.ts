@@ -9,6 +9,7 @@ import type {
 import { isRecord } from '@open-pencil/std/records'
 
 import { LAYER_EDIT_LEVELS, PATH_EDIT_LEVELS } from '#core/editor/views/types'
+import { WEB_FONT_PROVIDER_IDS } from '#core/text/web-font/resolver'
 
 const finiteNumberSchema = v.pipe(v.number(), v.finite())
 const positiveNumberSchema = v.pipe(v.number(), v.finite(), v.gtValue(0))
@@ -48,6 +49,51 @@ const enabledLibraryEntrySchema = v.tuple([
 const offscreenCanvasSchema = v.custom<OffscreenCanvas>(
   (value) => typeof OffscreenCanvas !== 'undefined' && value instanceof OffscreenCanvas
 )
+
+const fontLoadedSourceSchema = v.picklist([
+  'local',
+  'bundled',
+  'fallback',
+  'cache',
+  'registered',
+  'stand-in',
+  ...WEB_FONT_PROVIDER_IDS
+])
+
+const workerFontFileSchema = v.object({
+  fileId: nonNegativeIntSchema,
+  data: v.custom<ArrayBuffer>((value) => value instanceof ArrayBuffer)
+})
+
+const workerFontShardSchema = v.object({
+  fileId: nonNegativeIntSchema,
+  replaced: v.boolean(),
+  order: v.optional(finiteNumberSchema)
+})
+
+const workerFontFaceSchema = v.object({
+  family: v.string(),
+  style: v.string(),
+  fileId: nonNegativeIntSchema,
+  source: v.optional(fontLoadedSourceSchema),
+  inferred: v.boolean(),
+  familyReplaced: v.boolean(),
+  shards: v.array(workerFontShardSchema)
+})
+
+const workerFontMissingFaceSchema = v.object({
+  family: v.string(),
+  style: v.string()
+})
+
+/** Replicated font binaries and face/shard/replaced/fallback metadata batch from the host. */
+export const workerFontUpdateSchema = v.object({
+  files: v.array(workerFontFileSchema),
+  faces: v.array(workerFontFaceSchema),
+  missingFaces: v.optional(v.array(workerFontMissingFaceSchema)),
+  cjkFallbackFamilies: v.optional(v.array(v.string())),
+  arabicFallbackFamilies: v.optional(v.array(v.string()))
+})
 
 const imageBitmapSchema = v.custom<ImageBitmap>(
   (value) => typeof ImageBitmap !== 'undefined' && value instanceof ImageBitmap
@@ -284,7 +330,19 @@ export const workerCommandSchema = v.variant('type', [
     type: v.literal('set-document'),
     documentId: v.string(),
     documentRevision: nonNegativeIntSchema,
-    snapshot: workerGraphSnapshotSchema
+    snapshot: workerGraphSnapshotSchema,
+    blockedNodeIds: v.optional(v.array(v.string()))
+  }),
+  v.object({
+    type: v.literal('sync-fonts'),
+    update: workerFontUpdateSchema
+  }),
+  v.object({
+    type: v.literal('update-blocked-nodes'),
+    documentId: v.string(),
+    documentRevision: nonNegativeIntSchema,
+    block: v.array(v.string()),
+    unblock: v.array(v.string())
   }),
   v.object({
     type: v.literal('apply-delta'),

@@ -1,10 +1,10 @@
 import type { CanvasKit } from '@open-pencil/canvaskit'
-import type { SceneGraph } from '@open-pencil/scene-graph'
 import { errorMessage } from '@open-pencil/std/errors'
 
 import type { ImagePreviewDecoder } from '#core/canvas/images/previews'
 import { SkiaRenderer } from '#core/canvas/renderer/skia'
 import { previewSeconds } from '#core/editor/views/preview'
+import { fontManager, type FontManager } from '#core/text/font/manager'
 
 import {
   applyPlaceholders,
@@ -18,6 +18,7 @@ import {
   type WorkerSurfaceRecord
 } from './defaults'
 import { applyDocumentDeltaToSurfaces } from './deltas'
+import { createWorkerFontSync, placeholdersEqual, type WorkerFontDocumentLike } from './fonts'
 import { installWorkerImagePreviewDecoder } from './images'
 import { closeWorkerLiveImageFrame } from './live-images'
 import { hasActivePreviewMotion } from './motion'
@@ -42,6 +43,7 @@ export interface CanvasWorkerRuntimeOptions {
   surfaceAllocator?: WorkerSurfaceAllocator
   loadCanvasKit?: (assets: WorkerRuntimeAssets) => Promise<CanvasKit>
   createImagePreviewDecoder?: () => ImagePreviewDecoder | null
+  fonts?: FontManager
   scheduleFrame?: (callback: () => void) => number
   cancelFrame?: (handle: number) => void
   getTimeOrigin?: () => number
@@ -53,11 +55,6 @@ export interface CanvasWorkerRuntime {
   dispose(): void
 }
 
-interface MirroredDocument {
-  graph: SceneGraph
-  revision: number
-}
-
 /**
  * Framework-neutral runtime handler attached inside the dedicated canvas render worker (or wired
  * directly to a loopback test port in headless Bun tests).
@@ -67,7 +64,8 @@ export function createCanvasWorkerRuntime(
   options: CanvasWorkerRuntimeOptions = {}
 ): CanvasWorkerRuntime {
   const surfaceAllocator = options.surfaceAllocator ?? createWebGL2WorkerSurfaceAllocator()
-  const loadCanvasKit = options.loadCanvasKit ?? defaultLoadCanvasKit
+  const fonts = options.fonts ?? fontManager
+  const loadCanvasKit = options.loadCanvasKit ?? ((assets) => defaultLoadCanvasKit(assets, fonts))
   const scheduleFrame = options.scheduleFrame ?? defaultScheduleFrame
   const cancelFrame = options.cancelFrame ?? defaultCancelFrame
   const getTimeOrigin = options.getTimeOrigin ?? currentTimeOrigin
@@ -77,8 +75,15 @@ export function createCanvasWorkerRuntime(
   let timeOriginOffsetMs = 0
   let disposed = false
 
-  const documents = new Map<string, MirroredDocument>()
+  const documents = new Map<string, WorkerFontDocumentLike>()
   const surfaces = new Map<string, WorkerSurfaceRecord>()
+  const fontSync = createWorkerFontSync({
+    fonts,
+    documents,
+    surfaces,
+    scheduleRedraw: requestSurfaceFrame,
+    isDisposed: () => disposed
+  })
 
   function post(event: WorkerEvent): void {
     if (disposed) return
@@ -284,6 +289,7 @@ export function createCanvasWorkerRuntime(
 
   function handleSetDocument(command: Extract<WorkerCommand, { type: 'set-document' }>): void {
     const graph = restoreWorkerGraphSnapshot(command.snapshot)
+    fontSync.setDocumentBlocked(graph, command.blockedNodeIds)
     documents.set(command.documentId, { graph, revision: command.documentRevision })
     for (const record of surfaces.values()) {
       if (record.documentId !== command.documentId || !record.renderer) continue
@@ -437,7 +443,7 @@ export function createCanvasWorkerRuntime(
     command: Extract<WorkerCommand, { type: 'set-placeholders' }>
   ): void {
     const record = activeSurface(command.surfaceId)
-    if (!record) return
+    if (!record || placeholdersEqual(record.placeholders, command.placeholders)) return
     record.placeholders = command.placeholders
     if (!record.renderer) return
     applyPlaceholders(record.renderer, command.placeholders)
@@ -509,8 +515,19 @@ export function createCanvasWorkerRuntime(
     }
   }
 
+  function handleReleaseSurface(surfaceId: string): void {
+    const record = activeSurface(surfaceId)
+    if (record) unmountSurface(record)
+  }
+
   function handleCommand(command: WorkerCommand): void {
-    if (handleDocumentCommand(command) || handleSurfaceDynamicCommand(command)) return
+    if (
+      handleDocumentCommand(command) ||
+      fontSync.handleCommand(command) ||
+      handleSurfaceDynamicCommand(command)
+    ) {
+      return
+    }
     switch (command.type) {
       case 'bootstrap':
         void handleBootstrap(command.requestId, command.assets, command.mainTimeOrigin)
@@ -521,11 +538,9 @@ export function createCanvasWorkerRuntime(
       case 'resize-surface':
         handleResizeSurface(command)
         return
-      case 'release-surface': {
-        const record = activeSurface(command.surfaceId)
-        if (record) unmountSurface(record)
+      case 'release-surface':
+        handleReleaseSurface(command.surfaceId)
         return
-      }
       case 'restore-surface':
         handleRestoreSurface(command)
         return

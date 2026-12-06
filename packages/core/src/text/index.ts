@@ -4,6 +4,15 @@ export * from './case'
 export * from './coverage'
 export * from './font/features'
 export * from './font/manager'
+export type {
+  BlockedNodesUpdate,
+  FontReplicationFace,
+  FontReplicationFile,
+  FontReplicationListener,
+  FontReplicationResult,
+  FontReplicationShard,
+  FontReplicationUpdate
+} from './font/replication'
 export * from './font/sources'
 export * from './font/style'
 export * from './font/variation'

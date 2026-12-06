@@ -31,6 +31,15 @@ import { loadHarfBuzz } from '#core/text/font/harfbuzz'
 import { LocalFonts } from '#core/text/font/local'
 import { sameFontFile, SharedReads, withHarfBuzz } from '#core/text/font/reads'
 import {
+  applyBlockedNodesMap,
+  FontReplicationTracker,
+  type BlockedNodesUpdate,
+  type FontReplicationListener,
+  type FontReplicationResult,
+  type FontReplicationState,
+  type FontReplicationUpdate
+} from '#core/text/font/replication'
+import {
   UnsupportedFontFormatError,
   type DownloadedFontCache,
   type FontFamilyOption,
@@ -110,9 +119,13 @@ export class FontManager {
   private readonly hostFontRequests = new SharedReads()
   private webFonts = new WebFontResolver()
   private readonly faceListeners = new Set<(family: string, style: string) => void>()
+  private readonly blockListeners = new Set<
+    (graph: SceneGraph, nodeIds: readonly string[]) => void
+  >()
   private readonly unblockListeners = new Set<
     (graph: SceneGraph, nodeIds: readonly string[]) => void
   >()
+  private readonly replication = new FontReplicationTracker()
   private readonly bundled = new BundledFonts()
   private readonly localFonts = new LocalFonts()
   private readonly faces = new FamilyFaceCatalog({
@@ -216,7 +229,13 @@ export class FontManager {
       blocked = new Map()
       this.blockedNodes.set(graph, blocked)
     }
-    for (const nodeId of nodeIds) blocked.set(nodeId, (blocked.get(nodeId) ?? 0) + 1)
+    const hidden: string[] = []
+    for (const nodeId of nodeIds) {
+      const previous = blocked.get(nodeId) ?? 0
+      blocked.set(nodeId, previous + 1)
+      if (previous === 0) hidden.push(nodeId)
+    }
+    if (hidden.length > 0) for (const listener of this.blockListeners) listener(graph, hidden)
   }
 
   unblockNodes(graph: SceneGraph, nodeIds: readonly string[]): void {
@@ -232,6 +251,15 @@ export class FontManager {
   }
 
   /**
+   * Calls the listener with the layers of `graph` that transitioned from unblocked to blocked so
+   * remote renderers keep them hidden until unblocked.
+   */
+  onNodesBlocked(listener: (graph: SceneGraph, nodeIds: readonly string[]) => void): () => void {
+    this.blockListeners.add(listener)
+    return () => this.blockListeners.delete(listener)
+  }
+
+  /**
    * Calls the listener with the layers of `graph` whose last block ended, which the canvas left
    * out while blocked and draws again now.
    */
@@ -240,8 +268,72 @@ export class FontManager {
     return () => this.unblockListeners.delete(listener)
   }
 
+  /** Node IDs currently kept off the canvas in `graph` while their fonts are prepared. */
+  blockedNodeIds(graph: SceneGraph): string[] {
+    return Array.from(this.blockedNodes.get(graph)?.keys() ?? [])
+  }
+
+  /**
+   * Mirrors blocked-node visibility on a worker-side `SceneGraph` without firing main-thread block
+   * or unblock listeners. Returns the node IDs whose visibility toggled.
+   */
+  applyBlockedNodes(graph: SceneGraph, update: BlockedNodesUpdate): string[] {
+    const { next, changed } = applyBlockedNodesMap(this.blockedNodes.get(graph), update)
+    if (next) this.blockedNodes.set(graph, next)
+    else this.blockedNodes.delete(graph)
+    return changed
+  }
+
   isNodeBlocked(graph: SceneGraph, nodeId: string): boolean {
     return this.blockedNodes.get(graph)?.has(nodeId) ?? false
+  }
+
+  /**
+   * Subscribes a remote renderer (such as the canvas render worker) to deduplicated font buffer
+   * copies (`ArrayBuffer.slice(0)`) and face/shard/replaced/fallback metadata. Immediately replays
+   * already-loaded faces in registration order when any exist.
+   */
+  subscribeReplication(listener: FontReplicationListener): () => void {
+    return this.replication.subscribe(this.replicationState(), listener)
+  }
+
+  /**
+   * Applies a replicated batch emitted by another `FontManager`, preserving shared `ArrayBuffer`
+   * file identity, shard order, replaced-face sets, missing faces, and script fallback lists. Does
+   * not re-emit to replication subscribers.
+   */
+  applyReplication(update: FontReplicationUpdate): FontReplicationResult {
+    const generationBefore = this.registrationGeneration
+    const state = this.replicationState()
+    const result = this.replication.apply(state, update, (family, data) => {
+      this.registerFontInCanvasKit(family, data)
+    })
+    this.cjkFallbackFamilies = state.cjkFallbackFamilies
+    this.arabicFallbackFamilies = state.arabicFallbackFamilies
+    if (result.changed && this.registrationGeneration === generationBefore) {
+      this.registrationGeneration++
+    }
+    return result
+  }
+
+  private replicationState(): FontReplicationState {
+    return {
+      loadedFamilies: this.loadedFamilies,
+      loadedFamilyNames: this.loadedFamilyNames,
+      loadedFamilySources: this.loadedFamilySources,
+      missingFaces: this.missingFaces,
+      supplementalFamilyData: this.supplementalFamilyData,
+      replacedFamilies: this.replacedFamilies,
+      replacedFileData: this.replacedFileData,
+      shardOrder: this.shardOrder,
+      inferredFaces: this.inferredFaces,
+      cjkFallbackFamilies: this.cjkFallbackFamilies,
+      arabicFallbackFamilies: this.arabicFallbackFamilies
+    }
+  }
+
+  private withReplicationBatch<T>(run: () => T): T {
+    return this.replication.batch(this.replicationState(), run)
   }
 
   localAccessState(): LocalFontAccessState {
@@ -533,13 +625,16 @@ export class FontManager {
       // Providers serve faces by weight; a named face comes only from a variable file that has it.
       if (!namesWeight(style) && !hasNamedInstance(primary, style)) return null
       await this.writeDownloadedFont(family, style, primary, requestedCharacters)
-      const registered = this.registerAndCache(family, style, primary, resolved.provider)
-      const loadedCoverage = this.remoteCoverage.get(`${family}|${style}`) ?? new Set<string>()
-      for (const character of requestedCharacters) loadedCoverage.add(character)
-      this.remoteCoverage.set(`${family}|${style}`, loadedCoverage)
-      for (const supplemental of resolved.buffers.slice(1)) {
-        this.registerSupplemental(family, style, supplemental)
-      }
+      const registered = this.withReplicationBatch(() => {
+        const primaryRegistered = this.registerAndCache(family, style, primary, resolved.provider)
+        const loadedCoverage = this.remoteCoverage.get(`${family}|${style}`) ?? new Set<string>()
+        for (const character of requestedCharacters) loadedCoverage.add(character)
+        this.remoteCoverage.set(`${family}|${style}`, loadedCoverage)
+        for (const supplemental of resolved.buffers.slice(1)) {
+          this.registerSupplemental(family, style, supplemental)
+        }
+        return primaryRegistered
+      })
       return registered
     } catch (e) {
       if (signal?.aborted) throw e
@@ -592,7 +687,13 @@ export class FontManager {
       (await this.loadCachedFont(family, style, characters)) ??
       (await this.loadRemoteFont(family, style, characters, signal)) ??
       (await this.loadStandIn(family, style))
-    if (!found) this.missingFaces.add(`${family}|${style}`)
+    if (!found) {
+      const key = `${family}|${style}`
+      if (!this.missingFaces.has(key)) {
+        this.missingFaces.add(key)
+        this.replication.noteMissing(this.replicationState(), key)
+      }
+    }
     return found
   }
 
@@ -687,13 +788,25 @@ export class FontManager {
     data: ArrayBuffer,
     source: FontLoadedSource = 'registered'
   ): Promise<void> {
-    this.registerAndCache(family, style, data, source)
-    if (source === 'registered') {
-      this.inferredFaces.delete(`${family}|${style}`)
-      this.remoteCoverage.delete(`${family}|${style}`)
-      this.takeOverCoveredFaces(family, style, data)
-    }
+    this.registerLoadedFace(family, style, data, source)
     await loadHarfBuzz()
+  }
+
+  private registerLoadedFace(
+    family: string,
+    style: string,
+    data: ArrayBuffer,
+    source: FontLoadedSource
+  ): void {
+    this.withReplicationBatch(() => {
+      const key = `${family}|${style}`
+      this.registerAndCache(family, style, data, source)
+      if (source === 'registered') {
+        if (this.inferredFaces.delete(key)) this.replication.noteFace(this.replicationState(), key)
+        this.remoteCoverage.delete(key)
+        this.takeOverCoveredFaces(family, style, data)
+      }
+    })
   }
 
   /**
@@ -707,12 +820,18 @@ export class FontManager {
     sourceKey: string,
     source?: FontLoadedSource
   ): ArrayBuffer | null {
-    const buffer = this.registerAndCache(family, style, data, source)
-    this.inferredFaces.add(`${family}|${style}`)
-    for (const shard of this.ownShards(sourceKey)) {
-      this.registerSupplemental(family, style, shard, source)
-    }
-    return buffer
+    return this.withReplicationBatch(() => {
+      const key = `${family}|${style}`
+      const buffer = this.registerAndCache(family, style, data, source)
+      if (!this.inferredFaces.has(key)) {
+        this.inferredFaces.add(key)
+        this.replication.noteFace(this.replicationState(), key)
+      }
+      for (const shard of this.ownShards(sourceKey)) {
+        this.registerSupplemental(family, style, shard, source)
+      }
+      return buffer
+    })
   }
 
   /** A face's files after its own that split it, leaving out files it replaced. */
@@ -756,9 +875,12 @@ export class FontManager {
     data: ArrayBuffer,
     behind: number
   ): Promise<void> {
-    const previous = this.loadedFamilies.get(`${family}|${style}`)
-    await this.markLoaded(family, style, data)
-    if (previous) this.declareShard(family, style, previous, behind)
+    this.withReplicationBatch(() => {
+      const previous = this.loadedFamilies.get(`${family}|${style}`)
+      this.registerLoadedFace(family, style, data, 'registered')
+      if (previous) this.declareShard(family, style, previous, behind)
+    })
+    await loadHarfBuzz()
   }
 
   /**
@@ -768,27 +890,30 @@ export class FontManager {
    * themselves keep what they replaced.
    */
   private declareShard(family: string, style: string, data: ArrayBuffer, order?: number): void {
-    const own = this.loadedFamilies.get(`${family}|${style}`)
-    const drawnFromOwn = [...this.inferredFaces].filter((key) => {
-      const file = this.loadedFamilies.get(key)
-      return (
-        key.startsWith(`${family}|`) &&
-        own !== undefined &&
-        file !== undefined &&
-        sameFontFile(file, own)
-      )
+    this.withReplicationBatch(() => {
+      const own = this.loadedFamilies.get(`${family}|${style}`)
+      const drawnFromOwn = [...this.inferredFaces].filter((key) => {
+        const file = this.loadedFamilies.get(key)
+        return (
+          key.startsWith(`${family}|`) &&
+          own !== undefined &&
+          file !== undefined &&
+          sameFontFile(file, own)
+        )
+      })
+      for (const key of new Set([`${family}|${style}`, ...drawnFromOwn])) {
+        const kept = this.registerSupplemental(
+          family,
+          key.slice(family.length + 1),
+          data,
+          'registered'
+        )
+        this.replacedFileData.get(key)?.delete(kept)
+        if (order !== undefined) this.shardOrder.set(kept, order)
+        this.sortShards(key)
+        this.replication.noteFace(this.replicationState(), key)
+      }
     })
-    for (const key of new Set([`${family}|${style}`, ...drawnFromOwn])) {
-      const kept = this.registerSupplemental(
-        family,
-        key.slice(family.length + 1),
-        data,
-        'registered'
-      )
-      this.replacedFileData.get(key)?.delete(kept)
-      if (order !== undefined) this.shardOrder.set(kept, order)
-      this.sortShards(key)
-    }
   }
 
   /** Puts a face's shards in their rules' order, those without one last. */
@@ -953,9 +1078,7 @@ export class FontManager {
   }
 
   setCJKFallbackFamily(family: string): void {
-    if (!this.cjkFallbackFamilies.includes(family)) {
-      this.cjkFallbackFamilies.push(family)
-    }
+    this.addFallbackFamily('cjk', family)
   }
 
   async ensureArabicFallback(): Promise<string[]> {
@@ -1005,9 +1128,14 @@ export class FontManager {
   }
 
   setArabicFallbackFamily(family: string): void {
-    if (!this.arabicFallbackFamilies.includes(family)) {
-      this.arabicFallbackFamilies.push(family)
-    }
+    this.addFallbackFamily('arabic', family)
+  }
+
+  private addFallbackFamily(script: FontFallbackScript, family: string): void {
+    const target = script === 'arabic' ? this.arabicFallbackFamilies : this.cjkFallbackFamilies
+    if (target.includes(family)) return
+    target.push(family)
+    this.replication.noteFallback(this.replicationState(), script)
   }
 
   /**
@@ -1039,7 +1167,7 @@ export class FontManager {
         (await this.loadHostFont(family, 'Regular')) ?? (await this.localFonts.read(family))
       signal?.throwIfAborted()
       if (buffer && this.registerAndCache(family, 'Regular', buffer, 'fallback')) {
-        if (!targetFamilies.includes(family)) targetFamilies.push(family)
+        this.addFallbackFamily(script, family)
         installed = true
       }
     }
@@ -1055,12 +1183,8 @@ export class FontManager {
         })
       )
       for (const result of results) {
-        if (
-          result.status === 'fulfilled' &&
-          result.value &&
-          !targetFamilies.includes(result.value)
-        ) {
-          targetFamilies.push(result.value)
+        if (result.status === 'fulfilled' && result.value) {
+          this.addFallbackFamily(script, result.value)
         }
       }
     }
@@ -1173,6 +1297,7 @@ export class FontManager {
     this.supplementalFamilyData.set(key, supplemental)
     this.registerFontInCanvasKit(family, buffer)
     if (!pageDrawsByName(source)) this.registerFontInBrowser(family, style, buffer)
+    this.replication.noteFace(this.replicationState(), key)
     return buffer
   }
 
@@ -1182,29 +1307,35 @@ export class FontManager {
     buffer: ArrayBuffer,
     source?: FontLoadedSource
   ): ArrayBuffer | null {
-    const key = `${family}|${style}`
-    this.missingFaces.delete(key)
-    const existing = this.loadedFamilies.get(key)
-    if (existing && sameFontFile(existing, buffer)) {
+    const { result, notifyLoaded } = this.withReplicationBatch(() => {
+      const key = `${family}|${style}`
+      const wasMissing = this.missingFaces.delete(key)
+      const existing = this.loadedFamilies.get(key)
+      if (existing && sameFontFile(existing, buffer)) {
+        const sourceChanged = source !== undefined && this.loadedFamilySources.get(key) !== source
+        if (source) this.loadedFamilySources.set(key, source)
+        this.registerFontInCanvasKit(family, existing)
+        if (wasMissing || sourceChanged) this.replication.noteFace(this.replicationState(), key)
+        return { result: existing, notifyLoaded: false }
+      }
+      if (existing) {
+        const replaced = this.replacedFileData.get(key) ?? new Set<ArrayBuffer>()
+        replaced.add(
+          this.registerSupplemental(family, style, existing, this.loadedFamilySources.get(key))
+        )
+        this.replacedFileData.set(key, replaced)
+        this.replacedFamilies.add(family)
+      }
+      this.loadedFamilies.set(key, buffer)
+      this.loadedFamilyNames.add(family)
       if (source) this.loadedFamilySources.set(key, source)
-      this.registerFontInCanvasKit(family, existing)
-      return existing
-    }
-    if (existing) {
-      const replaced = this.replacedFileData.get(key) ?? new Set<ArrayBuffer>()
-      replaced.add(
-        this.registerSupplemental(family, style, existing, this.loadedFamilySources.get(key))
-      )
-      this.replacedFileData.set(key, replaced)
-      this.replacedFamilies.add(family)
-    }
-    this.loadedFamilies.set(key, buffer)
-    this.loadedFamilyNames.add(family)
-    if (source) this.loadedFamilySources.set(key, source)
-    this.registerFontInCanvasKit(family, buffer)
-    if (!pageDrawsByName(source)) this.registerFontInBrowser(family, style, buffer)
-    for (const listener of this.faceListeners) listener(family, style)
-    return buffer
+      this.registerFontInCanvasKit(family, buffer)
+      if (!pageDrawsByName(source)) this.registerFontInBrowser(family, style, buffer)
+      this.replication.noteFace(this.replicationState(), key)
+      return { result: buffer, notifyLoaded: true }
+    })
+    if (notifyLoaded) for (const listener of this.faceListeners) listener(family, style)
+    return result
   }
 
   /**
