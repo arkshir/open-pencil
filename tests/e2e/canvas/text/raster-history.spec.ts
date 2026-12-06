@@ -122,7 +122,7 @@ async function captureText(
         const node = [...(store?.graph.getAllNodes() ?? [])].find(
           (node) => node.name === 'Raster history subject'
         )
-        if (!store || !renderer || !source || !node) throw new Error('Scene unavailable')
+        if (!store || !renderer?.ck || !source || !node) throw new Error('Scene unavailable')
         const paragraph = renderer.buildParagraph(node)
         let glyphs: number[]
         try {

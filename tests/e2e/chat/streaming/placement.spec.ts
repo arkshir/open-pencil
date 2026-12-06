@@ -36,7 +36,7 @@ for (const scenario of scenarios) {
         const store = window.openPencil?.getStore?.()
         if (!store) throw new Error('Editor unavailable')
         store.clearSelection()
-        for (const renderer of store.canvasRenderers) renderer.aiClearAll()
+        for (const renderer of store.canvasRenderers) if (renderer.ck) renderer.aiClearAll()
         store.requestRepaint()
       })
       await canvas.waitForRender()

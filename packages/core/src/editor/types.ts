@@ -25,6 +25,7 @@ import type { ConnectorTarget } from '#core/editor/connectors/attach'
 import type { createUndoReplay, EditorUndoManager, EditorUndoStep } from '#core/editor/history/step'
 import type { DecidedMove } from '#core/editor/move-policy'
 import type { SnappingPreferences } from '#core/editor/preferences'
+import type { CanvasRenderer } from '#core/editor/renderers'
 import type { ShaderRasterizer } from '#core/editor/shaders/types'
 import type { PenPressEvent, PenReleaseEvent } from '#core/editor/shapes/pen/gesture'
 import type { NodeEditState } from '#core/editor/vector/types'
@@ -440,7 +441,7 @@ export interface EditorContext {
   getCk: () => CanvasKit | null
   getRenderer: () => SkiaRenderer | null
   /** Every canvas drawing the document, such as each pane's scene and overlays. */
-  getRenderers: () => Iterable<SkiaRenderer>
+  getRenderers: () => Iterable<CanvasRenderer>
   getTextEditor: () => TextEditor | null
   requestRender: () => void
   /** A change to a layer with its position as the host's move policy decides it (`setMovePolicy`). */

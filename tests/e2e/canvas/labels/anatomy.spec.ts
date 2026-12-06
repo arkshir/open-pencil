@@ -72,9 +72,9 @@ test('reused Unicode section labels match fresh paragraphs across zoom reversals
         page.evaluate(() => {
           const renderer = window.openPencil
             ?.getStore?.()
-            .canvasRenderers.find((r) => r.fontsLoaded && r.fontProvider)
-          const provider = renderer?.fontProvider
-          if (!renderer || !provider) return false
+            .canvasRenderers.find((r) => Boolean(r.ck && r.fontsLoaded && r.fontProvider))
+          const provider = renderer?.ck ? renderer.fontProvider : null
+          if (!renderer?.ck || !provider) return false
           return ['مرحبا', '你好'].every((text) =>
             renderer.labelParagraphCache.use(
               renderer.ck,
@@ -113,7 +113,8 @@ test('reused Unicode section labels match fresh paragraphs across zoom reversals
       await page.evaluate(() => {
         const store = window.openPencil?.getStore?.()
         if (!store?.canvasRenderers.length) throw new Error('Renderer unavailable')
-        for (const renderer of store.canvasRenderers) renderer.labelParagraphCache.clear()
+        for (const renderer of store.canvasRenderers)
+          if (renderer.ck) renderer.labelParagraphCache.clear()
         store.requestRepaint()
       })
       await canvas.waitForRender()

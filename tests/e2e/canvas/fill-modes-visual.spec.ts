@@ -372,7 +372,8 @@ test('a shader paint draws its saved frame, and its live frame while one plays',
     const hash = node?.fills[0]?.imageHash
     if (!node || !hash) throw new Error('No shader paint')
     const bitmap = await createImageBitmap(new Blob([new Uint8Array(frame)]))
-    for (const renderer of store.canvasRenderers) renderer.setLiveImage(hash, bitmap, [node.id])
+    for (const renderer of store.canvasRenderers)
+      if (renderer.ck) renderer.setLiveImage(hash, bitmap, [node.id])
     store.requestRender()
   }, live)
   await editor.canvas.waitForRender()
@@ -384,7 +385,8 @@ test('a shader paint draws its saved frame, and its live frame while one plays',
     const node = [...store.graph.getAllNodes()].find((item) => item.name === 'Shader')
     const hash = node?.fills[0]?.imageHash
     if (!node || !hash) throw new Error('No shader paint')
-    for (const renderer of store.canvasRenderers) renderer.setLiveImage(hash, null, [node.id])
+    for (const renderer of store.canvasRenderers)
+      if (renderer.ck) renderer.setLiveImage(hash, null, [node.id])
     store.requestRender()
   })
   await editor.canvas.waitForRender()

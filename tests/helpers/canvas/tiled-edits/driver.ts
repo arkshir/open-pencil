@@ -23,7 +23,7 @@ export function tiledEditsDriver(page: () => Page) {
         page().evaluate(() => {
           const store = window.openPencil?.getStore?.()
           const renderer = store?.canvasRenderers.find((r) => r.tracksSceneSettlement)
-          if (!renderer) throw new Error('Scene renderer unavailable')
+          if (!renderer?.ck) throw new Error('Scene renderer unavailable')
           return renderer.tiledScene.visibleTilesRendered
         })
       const before = await count()
@@ -82,7 +82,7 @@ export function tiledEditsDriver(page: () => Page) {
       await page().evaluate(() => {
         const store = window.openPencil?.getStore?.()
         const renderer = store?.canvasRenderers.find((r) => r.tracksSceneSettlement)
-        if (!store || !renderer) throw new Error('Scene renderer unavailable')
+        if (!store || !renderer?.ck) throw new Error('Scene renderer unavailable')
         renderer.invalidateAllPictures()
         renderer.tiledScene.invalidate()
         store.requestRender()

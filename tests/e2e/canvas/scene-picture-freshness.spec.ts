@@ -11,7 +11,7 @@ async function observeScenePixels(page: Page) {
     const renderer = store?.canvasRenderers.find((r) => r.tracksSceneSettlement)
     const node = store?.getSelectedNodes()[0]
     const scene = document.querySelector<HTMLCanvasElement>('[data-test-id="scene-canvas-element"]')
-    if (!store || !renderer || !node || !scene) throw new Error('Scene unavailable')
+    if (!store || !renderer?.ck || !node || !scene) throw new Error('Scene unavailable')
     const copy = document.createElement('canvas')
     copy.width = copy.height = 1
     const context = copy.getContext('2d', { willReadFrequently: true })

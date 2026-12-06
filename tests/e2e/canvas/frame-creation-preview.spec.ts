@@ -45,7 +45,7 @@ async function probeCreation(page: Page) {
     const element = document.querySelector('[data-test-id="canvas-element"]')
     if (!store || !element) throw new Error('Editor unavailable')
     const renderer = store.canvasRenderers.find((r) => r.tracksSceneSettlement)
-    if (!renderer) throw new Error('Scene renderer unavailable')
+    if (!renderer?.ck) throw new Error('Scene renderer unavailable')
     // Tiles keep their coverage through the gesture: a preview must not leave holes.
     let committed = 0
     let pointerId: number | undefined

@@ -35,20 +35,27 @@ export function createEmojiImageCache(): ResourceCache<string, Image | null> {
   return new ResourceCache({ maxEntries: MAX_EMOJI_IMAGES, dispose: (image) => image?.delete() })
 }
 
-function rasterizeEmoji(r: SkiaRenderer, platform: boolean, text: string): Image | null {
-  if (platform) return rasterizePlatformEmoji(r.ck, text)
-  return r.fontProvider ? rasterizeNotoEmoji(r.ck, r.fontProvider, text) : null
+function notoEmojiImage(r: SkiaRenderer, text: string): Image | null {
+  // Noto draws only once its font is loaded, so a later font generation tries again.
+  const key = `noto:${r.fontGeneration}:${text}`
+  const cached = r.textCaches.emojiImages.get(key)
+  if (cached !== undefined) return cached
+  const image = r.fontProvider ? rasterizeNotoEmoji(r.ck, r.fontProvider, text) : null
+  r.textCaches.emojiImages.set(key, image)
+  return image
 }
 
 function emojiImage(r: SkiaRenderer, text: string): Image | null {
-  const platform = canDrawPlatformEmoji()
-  // Noto draws only once its font is loaded, so a later font generation tries again.
-  const key = platform ? `platform:${text}` : `noto:${r.fontGeneration}:${text}`
-  const cached = r.textCaches.emojiImages.get(key)
-  if (cached !== undefined) return cached
-  const image = rasterizeEmoji(r, platform, text)
-  r.textCaches.emojiImages.set(key, image)
-  return image
+  if (canDrawPlatformEmoji()) {
+    const key = `platform:${text}`
+    let image = r.textCaches.emojiImages.get(key)
+    if (image === undefined) {
+      image = rasterizePlatformEmoji(r.ck, text)
+      r.textCaches.emojiImages.set(key, image)
+    }
+    if (image) return image
+  }
+  return notoEmojiImage(r, text)
 }
 
 /**

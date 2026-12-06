@@ -119,7 +119,6 @@ export function createEditor(options?: EditorOptions) {
     // its canvas loads, is laid out now that one can.
     () => pages.layOutStaleCurrentPage()
   )
-  const _renderers = canvas.renderers
   const stopFontResolutionEvents = fontResolver.subscribe((event, snapshot) =>
     emitEditorEvent('font:resolution-changed', event, snapshot)
   )
@@ -129,7 +128,8 @@ export function createEditor(options?: EditorOptions) {
   // Text blocked while its fonts were prepared is missing from the tiles drawn meanwhile.
   const stopUnblockEvents = fontManager.onNodesUnblocked((graph, nodeIds) => {
     if (graph !== _graph) return
-    for (const renderer of _renderers) for (const id of nodeIds) renderer.redrawNode(id, graph)
+    for (const renderer of canvas.allRenderers())
+      for (const id of nodeIds) renderer.redrawNode(id, graph)
     requestRender()
   })
 
@@ -152,7 +152,7 @@ export function createEditor(options?: EditorOptions) {
 
   const { subscribeToGraph, unsubscribeFromGraph } = createGraphEventSubscription({
     getGraph: () => _graph,
-    getRenderers: () => _renderers,
+    getRenderers: canvas.allRenderers,
     scheduleComponentSync,
     requestRender,
     emitEditorEvent
@@ -187,7 +187,7 @@ export function createEditor(options?: EditorOptions) {
     icons: options?.icons ?? defaultIcons,
     getCk: canvas.getCk,
     getRenderer: canvas.getRenderer,
-    getRenderers: () => _renderers,
+    getRenderers: canvas.allRenderers,
     getTextEditor: canvas.getTextEditor,
     requestRender,
     constrainMove: movePolicy.constrainMove,
@@ -352,7 +352,7 @@ export function createEditor(options?: EditorOptions) {
     state.layoutInsertIndicator = null
     state.dropTargetId = null
     pages.clearPageViewports()
-    for (const renderer of _renderers) renderer.tiledScene.invalidateStructure()
+    for (const renderer of canvas.allRenderers()) renderer.tiledScene.invalidateStructure()
     emitEditorEvent('graph:replaced', _graph)
     if (previousPageId !== state.currentPageId) {
       emitEditorEvent('page:changed', state.currentPageId, previousPageId)
@@ -361,7 +361,7 @@ export function createEditor(options?: EditorOptions) {
   }
 
   function dispose() {
-    canvas.releaseTextMeasurer()
+    canvas.dispose()
     nodes.cancelNodePreviews()
     signals.clearInteractiveEdits()
     stopFontResolutionEvents()
@@ -391,7 +391,7 @@ export function createEditor(options?: EditorOptions) {
       return canvas.getRenderer()
     },
     get canvasRenderers() {
-      return [..._renderers]
+      return [...canvas.renderers]
     },
     get textEditor() {
       return canvas.getTextEditor()
@@ -416,9 +416,8 @@ export function createEditor(options?: EditorOptions) {
     reportPresented: signals.reportPresented,
     reportProgress: signals.reportProgress,
     onEditorEvent,
-    setCanvasKit: canvas.setCanvasKit,
+    ...canvas.actions,
     setNavigationPhase,
-    removeCanvasRenderer: canvas.removeCanvasRenderer,
     replaceGraph,
     subscribeToGraph,
     dispose,

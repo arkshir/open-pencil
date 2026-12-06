@@ -28,7 +28,7 @@ export function createProfilerActions(editor: Editor) {
   }
 
   function toggleProfiler() {
-    const visible = !(editor.renderer?.profiler.hudVisible ?? false)
+    const visible = !editor.canvasRenderers.some((renderer) => renderer.profiler.hudVisible)
     for (const renderer of editor.canvasRenderers) {
       renderer.profiler.setVisible(visible)
     }

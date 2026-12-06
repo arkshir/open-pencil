@@ -204,20 +204,18 @@ export function createShaderFrames(
   }
 
   /**
-   * What a Shader effect takes in, drawn by one of the editor's renderers; null without one, and
+   * What a Shader effect takes in, drawn by the editor's local renderer; null without one, and
    * the effect keeps the frame it has.
    */
   function effectInput(id: string, pixels: Size): Uint8Array | null {
-    for (const renderer of ctx.getRenderers())
-      return renderShaderEffectInput(renderer, ctx.graph, id, pixels)
-    return null
+    const renderer = ctx.getRenderer()
+    return renderer ? renderShaderEffectInput(renderer, ctx.graph, id, pixels) : null
   }
 
-  /** A Shader effect's `frame` kept within its layer's shape, by one of the editor's renderers. */
+  /** A Shader effect's `frame` kept within its layer's shape, by the editor's local renderer. */
   function effectFrameInShape(id: string, frame: Uint8Array): Uint8Array {
-    for (const renderer of ctx.getRenderers())
-      return clipShaderEffectFrame(renderer, ctx.graph, id, frame)
-    return frame
+    const renderer = ctx.getRenderer()
+    return renderer ? clipShaderEffectFrame(renderer, ctx.graph, id, frame) : frame
   }
 
   async function drawFrame(id: string, shown: ShownShader, active: ShaderRasterizer) {

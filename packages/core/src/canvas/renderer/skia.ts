@@ -706,9 +706,9 @@ export class SkiaRenderer {
     viewportHeight: number,
     showRulers = true,
     layer: RenderPipeline.RenderLayer = 'full',
-    interactive = false
+    interactive = false,
+    dpr = IS_BROWSER ? window.devicePixelRatio || 1 : 1
   ): void {
-    const dpr = IS_BROWSER ? window.devicePixelRatio || 1 : 1
     RenderPipeline.renderFromEditorState(
       this,
       state,

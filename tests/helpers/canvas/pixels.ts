@@ -10,7 +10,7 @@ export async function readScenePixels(page: Page, points: readonly Vector[]): Pr
     const source = document.querySelector<HTMLCanvasElement>(
       '[data-test-id="scene-canvas-element"]'
     )
-    if (!store || !renderer || !source) throw new Error('Scene canvas unavailable')
+    if (!store || !renderer?.ck || !source) throw new Error('Scene canvas unavailable')
     const copy = document.createElement('canvas')
     copy.width = source.width
     copy.height = source.height

@@ -5,7 +5,7 @@ import { parseFontStyle } from '@open-pencil/scene-graph/font-style'
 import { minOf } from '@open-pencil/std/arrays'
 import { toError } from '@open-pencil/std/errors'
 
-import { IS_BROWSER } from '#core/constants'
+import { isWebRuntime } from '#core/constants'
 import {
   ARABIC_CHARACTER,
   HAN_CHARACTER,
@@ -307,7 +307,7 @@ export class WebFontResolver {
   }
 
   preloadFamilies(): void {
-    if (IS_BROWSER && !this.remoteFetch) return
+    if (isWebRuntime() && !this.remoteFetch) return
     for (const provider of this.enabledProviders()) void this.listFamilies(provider)
   }
 
@@ -340,7 +340,8 @@ export class WebFontResolver {
   }
 
   private async loadProviderFamily(family: string): Promise<ProviderFamily> {
-    if (typeof fetch === 'undefined' || (IS_BROWSER && !this.remoteFetch)) return NO_PROVIDER_FAMILY
+    if (typeof fetch === 'undefined' || (isWebRuntime() && !this.remoteFetch))
+      return NO_PROVIDER_FAMILY
     for (const provider of this.enabledProviders()) {
       try {
         const unifont = await this.unifont(provider)
@@ -381,7 +382,7 @@ export class WebFontResolver {
   ): Promise<ResolvedWebFont | null> {
     signal?.throwIfAborted()
     const providers = this.enabledProviders()
-    if (providers.length === 0 || (IS_BROWSER && !this.remoteFetch)) return null
+    if (providers.length === 0 || (isWebRuntime() && !this.remoteFetch)) return null
 
     for (const family of families) {
       for (const provider of providers) {
@@ -477,7 +478,7 @@ export class WebFontResolver {
   }
 
   private async loadFamilies(provider: WebFontProviderId): Promise<string[]> {
-    if (typeof fetch === 'undefined' || (IS_BROWSER && !this.remoteFetch)) return []
+    if (typeof fetch === 'undefined' || (isWebRuntime() && !this.remoteFetch)) return []
 
     try {
       const unifont = await this.unifont(provider)

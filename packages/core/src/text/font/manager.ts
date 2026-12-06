@@ -289,6 +289,21 @@ export class FontManager {
     this.bundled.setLocator(locate)
   }
 
+  /** Returns the currently configured bundled-font locator. */
+  getBundledFontLocator(): BundledFontLocator {
+    return this.bundled.getLocator()
+  }
+
+  /** Resolves a bundled font file name through the configured locator (absolute when a base URL exists). */
+  locateBundledFont(file: string, baseURL?: string): string {
+    return this.bundled.locateFile(file, baseURL)
+  }
+
+  /** Resolved URLs for every font asset in `@open-pencil/core/assets`, keyed by file name. */
+  bundledFontURLs(baseURL?: string): Record<string, string> {
+    return this.bundled.resolvedURLs(baseURL)
+  }
+
   setOnlineFontProviders(settings: Partial<Record<WebFontProviderId, boolean>>): void {
     this.webFonts.setEnabled(settings)
     this.faces.forget()
@@ -1234,7 +1249,7 @@ export class FontManager {
 
   /** Makes a face available to the page's own text, such as fields over canvas labels. */
   registerFontInBrowser(family: string, style: string, data: ArrayBuffer) {
-    if (!IS_BROWSER) return
+    if (!IS_BROWSER || typeof document === 'undefined') return
     const face = new FontFace(family, data, browserFaceDescriptors(style, data))
     face
       .load()

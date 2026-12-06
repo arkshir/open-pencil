@@ -6,8 +6,24 @@ import type { SelectionTheme } from '#core/canvas/renderer/types'
 
 export * from './ai/providers'
 
+function isWorkerGlobalScope(scope: object = globalThis): boolean {
+  const ctor: unknown = Reflect.get(scope, 'WorkerGlobalScope')
+  return typeof ctor === 'function' && scope instanceof ctor
+}
+
 export const IS_BROWSER = typeof window !== 'undefined'
+/** Whether code is running inside a browser Web Worker (`WorkerGlobalScope`). */
+export const IS_WORKER = isWorkerGlobalScope()
 export const IS_TAURI = IS_BROWSER && '__TAURI_INTERNALS__' in window
+
+/**
+ * Whether code runs in a browser window or Web Worker (assets load over `fetch`, web fonts go
+ * through the host proxy, and Node filesystem modules are unavailable). Use {@link IS_BROWSER}
+ * when `window` or `document` is required.
+ */
+export function isWebRuntime(): boolean {
+  return IS_BROWSER || isWorkerGlobalScope()
+}
 
 export const BLACK: Color = { r: 0, g: 0, b: 0, a: 1 }
 export const TRANSPARENT: Color = { r: 0, g: 0, b: 0, a: 0 }

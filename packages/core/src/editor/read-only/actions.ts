@@ -187,9 +187,11 @@ export const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   'pencilCancel',
 
   // Canvas, layout, and document lifecycle
+  'addRemoteCanvasRenderer',
   'beginInteractiveEdit',
   'dispose',
   'drawPageShaderFrames',
+  'ensureLocalRenderer',
   'hasShaderRasterizer',
   'loadFontsForNodes',
   'onEditorEvent',
@@ -197,6 +199,7 @@ export const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   'refreshVariables',
   'releaseGraphResources',
   'removeCanvasRenderer',
+  'removeRemoteCanvasRenderer',
   'reportPresented',
   'reportProgress',
   'replaceGraph',

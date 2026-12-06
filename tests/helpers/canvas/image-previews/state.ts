@@ -4,7 +4,7 @@ export async function imagePreviewState(page: Page) {
   return page.evaluate(() => {
     const store = window.openPencil?.getStore?.()
     const renderer = store?.canvasRenderers.find((value) => value.tracksSceneSettlement)
-    if (!renderer || !store) throw new Error('Scene renderer unavailable')
+    if (!renderer?.ck || !store) throw new Error('Scene renderer unavailable')
     return {
       enabled: renderer.viewportImageRendering,
       idle: renderer.images.previews.idle,

@@ -2,6 +2,7 @@ import { uniq } from 'es-toolkit/array'
 import { watch } from 'vue'
 
 import type { CanvasKit, SkPicture } from '@open-pencil/canvaskit'
+import { isLocalCanvasRenderer } from '@open-pencil/core'
 import {
   recordJSXPreview,
   stageJSXPreview,
@@ -162,6 +163,7 @@ export function createCanvasJSXPreview(
     }
     try {
       for (const renderer of store.canvasRenderers) {
+        if (!isLocalCanvasRenderer(renderer)) continue
         if (pictures.has(renderer.ck)) continue
         const picture = await recordJSXPreview(renderer.ck, staged, signal)
         if (!picture) {
@@ -183,6 +185,7 @@ export function createCanvasJSXPreview(
       show() {
         if (disposed || !isCurrent(target)) return
         for (const canvasRenderer of store.canvasRenderers) {
+          if (!isLocalCanvasRenderer(canvasRenderer)) continue
           const picture = pictures.get(canvasRenderer.ck)
           if (!picture) continue
           canvasRenderer.transientPreviews.set(id, {

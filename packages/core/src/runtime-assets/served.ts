@@ -35,3 +35,17 @@ export function unservedRuntimeAssetMessage(
     : response.status
   return `${file} is not served at ${url} (it answered ${answer}). ${SETUP_HINT} ${locator}.`
 }
+
+/**
+ * Resolves a runtime asset URL against `baseURL` (or `location.href` when defined) so a host can
+ * forward absolute URLs to a Web Worker whose own module URL may differ or use `blob:`.
+ */
+export function resolveRuntimeAssetURL(url: string, baseURL?: string): string {
+  const base = baseURL ?? (typeof location !== 'undefined' ? location.href : undefined)
+  if (!base) return url
+  try {
+    return new URL(url, base).href
+  } catch {
+    return url
+  }
+}

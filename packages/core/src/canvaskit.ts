@@ -1,7 +1,11 @@
 import CanvasKitInit, { type CanvasKit } from '@open-pencil/canvaskit'
 
-import { IS_BROWSER } from './constants'
-import { servesRuntimeAsset, unservedRuntimeAssetMessage } from './runtime-assets/served'
+import { isWebRuntime } from './constants'
+import {
+  resolveRuntimeAssetURL,
+  servesRuntimeAsset,
+  unservedRuntimeAssetMessage
+} from './runtime-assets/served'
 
 let instance: Promise<CanvasKit> | null = null
 
@@ -20,12 +24,24 @@ export interface CanvasKitOptions {
   locateFile?: CanvasKitLocator
 }
 
-let locator: CanvasKitLocator = (file) =>
-  IS_BROWSER ? `/${file}` : new URL(file, import.meta.resolve('@open-pencil/canvaskit')).href
+const defaultLocator: CanvasKitLocator = (file) =>
+  isWebRuntime() ? `/${file}` : new URL(file, import.meta.resolve('@open-pencil/canvaskit')).href
 
-/** Points CanvasKit at the host's copy of its files. Call before the first {@link getCanvasKit}. */
-export function setCanvasKitLocator(locate: CanvasKitLocator): void {
-  locator = locate
+let locator: CanvasKitLocator = defaultLocator
+
+/** Points CanvasKit at the host's copy of its files, or restores the default on `null`. Call before the first {@link getCanvasKit}. */
+export function setCanvasKitLocator(locate: CanvasKitLocator | null): void {
+  locator = locate ?? defaultLocator
+}
+
+/** Returns the currently configured CanvasKit file locator. */
+export function getCanvasKitLocator(): CanvasKitLocator {
+  return locator
+}
+
+/** Resolves a CanvasKit asset file name through the configured locator (absolute when a base URL exists). */
+export function locateCanvasKitFile(file = 'canvaskit.wasm', baseURL?: string): string {
+  return resolveRuntimeAssetURL(locator(file), baseURL)
 }
 
 /**
@@ -55,7 +71,7 @@ export function getCanvasKit(options?: CanvasKitOptions): Promise<CanvasKit> {
   if (instance) return instance
   const locate = options?.locateFile ?? locator
   const loading = CanvasKitInit({ locateFile: locate }).catch(async (error: unknown) => {
-    throw IS_BROWSER ? await explainFailedLoad(locate('canvaskit.wasm'), error) : error
+    throw isWebRuntime() ? await explainFailedLoad(locate('canvaskit.wasm'), error) : error
   })
   instance = loading
   loading.catch(() => {

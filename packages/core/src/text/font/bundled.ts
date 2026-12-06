@@ -1,8 +1,15 @@
+import { uniq } from 'es-toolkit'
+
 import { parseFontStyle, type FontFaceStyle } from '@open-pencil/scene-graph/font-style'
 import { DEADLINE_MS } from '@open-pencil/std/timing'
 
-import { IS_BROWSER } from '#core/constants'
-import { servesRuntimeAsset, unservedRuntimeAssetMessage } from '#core/runtime-assets/served'
+import { isWebRuntime, SECTION_TITLE_FONT_URL } from '#core/constants'
+import {
+  resolveRuntimeAssetURL,
+  servesRuntimeAsset,
+  unservedRuntimeAssetMessage
+} from '#core/runtime-assets/served'
+import { FONT_STAND_INS } from '#core/text/font/stand-in'
 
 /** Inter's weights, each drawn from Inter's variable files at its named instance. */
 const INTER_WEIGHTS = [
@@ -71,6 +78,15 @@ export type BundledFontLocator = (file: string) => string
 
 const defaultBundledFontLocator: BundledFontLocator = (file) => `/${file}`
 
+/** Every bundled font asset file name in `@open-pencil/core/assets`, including stand-ins and chrome faces. */
+export const BUNDLED_FONT_FILES: readonly string[] = uniq(
+  [
+    ...Object.values(BUNDLED_FONTS),
+    SECTION_TITLE_FONT_URL,
+    ...Object.values(FONT_STAND_INS).map((standIn) => standIn.file)
+  ].map((path) => path.replace(/^\//, ''))
+).sort()
+
 /** The bundled fonts: which file draws each face, and reading the files where the host put them. */
 export class BundledFonts {
   private locate: BundledFontLocator = defaultBundledFontLocator
@@ -79,6 +95,23 @@ export class BundledFonts {
   /** Lets a host that bundles `@open-pencil/core/assets` itself say where each file ended up. */
   setLocator(locate: BundledFontLocator | null): void {
     this.locate = locate ?? defaultBundledFontLocator
+  }
+
+  /** Returns the currently configured bundled-font locator. */
+  getLocator(): BundledFontLocator {
+    return this.locate
+  }
+
+  /** Resolves a bundled font file name through the configured locator (absolute when a base URL exists). */
+  locateFile(file: string, baseURL?: string): string {
+    return resolveRuntimeAssetURL(this.locate(file.replace(/^\//, '')), baseURL)
+  }
+
+  /** Resolves every bundled font asset in `@open-pencil/core/assets` by file name, for forwarding into a worker. */
+  resolvedURLs(baseURL?: string): Record<string, string> {
+    return Object.fromEntries(
+      BUNDLED_FONT_FILES.map((file) => [file, this.locateFile(file, baseURL)])
+    )
   }
 
   /** The file that draws a face, or nothing for a face not bundled. */
@@ -111,7 +144,7 @@ export class BundledFonts {
   }
 
   private async read(url: string): Promise<ArrayBuffer | null> {
-    if (IS_BROWSER) {
+    if (isWebRuntime()) {
       const file = url.replace(/^\//, '')
       const located = this.locate(file)
       // A font is a real download, so it gets a transfer's time before it counts as failed.

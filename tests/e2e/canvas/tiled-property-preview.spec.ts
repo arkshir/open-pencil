@@ -61,7 +61,7 @@ async function directReference(page: Page) {
     const store = window.openPencil?.getStore?.()
     if (!store) throw new Error('Editor unavailable')
     const renderer = store.canvasRenderers.find((r) => r.tracksSceneSettlement)
-    if (!renderer) throw new Error('Scene renderer unavailable')
+    if (!renderer?.ck) throw new Error('Scene renderer unavailable')
     renderer.invalidateAllPictures()
     const end = store.beginInteractiveEdit()
     return { end }

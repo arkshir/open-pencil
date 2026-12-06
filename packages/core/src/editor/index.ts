@@ -56,6 +56,14 @@ export {
 } from './state/view'
 export { createDefaultEditorState, createEditor } from './create'
 export {
+  isLocalCanvasRenderer,
+  type CanvasRenderer,
+  type RemoteCanvasRenderer,
+  type RemoteRendererProfiler,
+  type RemoteTiledScene,
+  type TransientPreviewStore
+} from './renderers'
+export {
   LayerThumbnails,
   type LayerThumbnail,
   type LayerThumbnailHost,

@@ -11,7 +11,7 @@ function borderThickness({ setId, zoom }: { setId: string; zoom: number }) {
   const renderer = store?.canvasRenderers.find((candidate) => candidate.tracksSceneSettlement)
   const source = document.querySelector<HTMLCanvasElement>('[data-test-id="scene-canvas-element"]')
   const set = store?.graph.getNode(setId)
-  if (!store || !renderer || !source || !set) throw new Error('Scene canvas unavailable')
+  if (!store || !renderer?.ck || !source || !set) throw new Error('Scene canvas unavailable')
   const origin = store.graph.getAbsolutePosition(setId)
   const sampleX = origin.x + set.width - 40
   store.centerOn(sampleX, origin.y, zoom)

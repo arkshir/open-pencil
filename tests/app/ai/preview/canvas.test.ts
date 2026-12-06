@@ -1,9 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 
+import { noop } from '@vueuse/core'
+
+import type { RemoteCanvasRenderer } from '@open-pencil/core'
+import { createOffscreenRenderer } from '@open-pencil/core/canvas'
+import { getCanvasKit } from '@open-pencil/core/canvaskit'
 import { SceneGraph } from '@open-pencil/scene-graph'
 import { expectDefined } from '@open-pencil/test-support/assert'
 
-import { previewFocus } from '@/app/ai/preview/canvas'
+import { createCanvasJSXPreview, previewFocus } from '@/app/ai/preview/canvas'
+import { createEditorStore } from '@/app/editor/session/create'
 import { MAX_OUTLINE } from '@/app/presence/schema'
 function page(graph: SceneGraph) {
   return expectDefined(graph.getPages()[0], 'page').id
@@ -43,5 +49,77 @@ describe('streamed JSX focus', () => {
 
   test('nothing rendered yet has no focus', () => {
     expect(previewFocus({ graph: new SceneGraph(), renderedIds: [] })).toBeNull()
+  })
+})
+
+function stubRemote(pageId: string): RemoteCanvasRenderer {
+  let hudVisible = false
+  return {
+    tracksSceneSettlement: true,
+    pageId,
+    tiledSceneCovered: true,
+    tiledScenePending: false,
+    tiledScene: { invalidateNode: noop, invalidateStructure: noop, hasPendingWork: () => false },
+    profiler: {
+      get hudVisible() {
+        return hudVisible
+      },
+      setVisible(visible: boolean) {
+        hudVisible = visible
+      }
+    },
+    transientPreviews: new Map(),
+    invalidateVectorPath: noop,
+    invalidateNodePicture: noop,
+    forgetNode: noop,
+    redrawPatternTargetsAround: noop,
+    redrawNode: noop,
+    forgetImage: noop
+  }
+}
+
+describe('canvas JSX preview with remote renderers', () => {
+  test('skips remote handles without CanvasKit while still recording previews on local renderers', async () => {
+    const ck = await getCanvasKit()
+    const store = createEditorStore()
+    const local = expectDefined(await createOffscreenRenderer(ck), 'local renderer')
+    const currentPageId = store.state.currentPageId
+    local.pageId = currentPageId
+    const remote = stubRemote(currentPageId)
+    store.addRemoteCanvasRenderer(remote)
+    store.setCanvasKit(ck, local)
+    const preview = createCanvasJSXPreview(store, () => store.state.currentPageId, {
+      activeTabOnly: false
+    })
+    try {
+      preview.start('call-1')
+      preview.delta('call-1', JSON.stringify({ jsx: '<Frame w={80} h={40} bg="#ff0000" />' }))
+      await preview.flush('call-1')
+      expect(local.transientPreviews.size).toBe(1)
+      expect(remote.transientPreviews.size).toBe(0)
+      preview.finish('call-1')
+      expect(local.transientPreviews.size).toBe(0)
+    } finally {
+      preview.clear()
+      store.removeCanvasRenderer(local)
+      local.destroy()
+      store.dispose()
+    }
+  })
+
+  test('toggles profiler HUD visibility cleanly on a remote-only renderer with offscreen fallback', async () => {
+    const ck = await getCanvasKit()
+    const store = createEditorStore()
+    const remote = stubRemote(store.state.currentPageId)
+    try {
+      store.addRemoteCanvasRenderer(remote)
+      await store.ensureLocalRenderer(ck)
+      store.toggleProfiler()
+      expect(remote.profiler.hudVisible).toBe(true)
+      store.toggleProfiler()
+      expect(remote.profiler.hudVisible).toBe(false)
+    } finally {
+      store.dispose()
+    }
   })
 })
