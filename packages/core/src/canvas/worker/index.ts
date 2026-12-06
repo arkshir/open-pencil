@@ -2,6 +2,7 @@ export {
   colorProfileSchema,
   colorSchema,
   documentKindSchema,
+  motionPlayheadSchema,
   navigationPhaseSchema,
   navigationStateSchema,
   previewMotionSchema,
@@ -12,6 +13,7 @@ export {
   workerEventSchema,
   workerGraphDeltaSchema,
   workerGraphSnapshotSchema,
+  workerLiveImageFrameSchema,
   workerNodePreviewUpdateSchema,
   workerNodeUpsertSchema,
   workerPlaceholdersSchema,
@@ -34,13 +36,17 @@ export {
   type WorkerFrameAck,
   type WorkerGraphDelta,
   type WorkerGraphSnapshot,
+  type WorkerLiveImageFrame,
+  type WorkerMotionPlayhead,
   type WorkerNodePreviewUpdate,
   type WorkerNodeUpsert,
   type WorkerPlaceholders,
   type WorkerRenderState,
   type WorkerRuntimeAssets,
+  type WorkerSetLiveImageCommand,
   type WorkerStructureInvalidation,
-  type WorkerTileMemory
+  type WorkerTileMemory,
+  type WorkerTransientPreviewCommand
 } from './protocol'
 export {
   applyWorkerGraphDelta,
@@ -90,6 +96,8 @@ export {
   type WorkerRenderParams,
   type WorkerResizeSurfaceParams,
   type WorkerRestoreSurfaceParams,
+  type WorkerSetLiveImageParams,
+  type WorkerSetTransientPreviewParams,
   type WorkerSurfaceEventHandlers
 } from './host'
 export {

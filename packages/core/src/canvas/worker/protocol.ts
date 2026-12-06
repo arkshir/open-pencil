@@ -3,9 +3,11 @@ import * as v from 'valibot'
 import {
   workerCommandSchema,
   workerEventSchema,
+  type motionPlayheadSchema,
   type workerCanvasViewSchema,
   type workerGraphDeltaSchema,
   type workerGraphSnapshotSchema,
+  type workerLiveImageFrameSchema,
   type workerNodePreviewUpdateSchema,
   type workerNodeUpsertSchema,
   type workerPlaceholdersSchema,
@@ -15,6 +17,7 @@ import {
   type workerTileMemorySchema
 } from './schema'
 
+export type WorkerMotionPlayhead = v.InferOutput<typeof motionPlayheadSchema>
 export type WorkerRuntimeAssets = v.InferOutput<typeof workerRuntimeAssetsSchema>
 export type WorkerCanvasView = v.InferOutput<typeof workerCanvasViewSchema>
 export type WorkerTileMemory = v.InferOutput<typeof workerTileMemorySchema>
@@ -25,7 +28,13 @@ export type WorkerStructureInvalidation = v.InferOutput<typeof workerStructureIn
 export type WorkerGraphDelta = v.InferOutput<typeof workerGraphDeltaSchema>
 export type WorkerGraphSnapshot = v.InferOutput<typeof workerGraphSnapshotSchema>
 export type WorkerRenderState = v.InferOutput<typeof workerRenderStateSchema>
+export type WorkerLiveImageFrame = v.InferOutput<typeof workerLiveImageFrameSchema>
 export type WorkerCommand = v.InferOutput<typeof workerCommandSchema>
+export type WorkerSetLiveImageCommand = Extract<WorkerCommand, { type: 'set-live-image' }>
+export type WorkerTransientPreviewCommand = Extract<
+  WorkerCommand,
+  { type: 'set-transient-preview' | 'delete-transient-preview' | 'clear-transient-previews' }
+>
 export type WorkerEvent = v.InferOutput<typeof workerEventSchema>
 export type WorkerFrameAck = Extract<WorkerEvent, { type: 'frame-ack' }>
 

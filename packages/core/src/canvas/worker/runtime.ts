@@ -1,33 +1,41 @@
 import type { CanvasKit } from '@open-pencil/canvaskit'
-import type { ColorProfile, SceneGraph } from '@open-pencil/scene-graph'
+import type { SceneGraph } from '@open-pencil/scene-graph'
 import { errorMessage } from '@open-pencil/std/errors'
 
 import type { ImagePreviewDecoder } from '#core/canvas/images/previews'
 import { SkiaRenderer } from '#core/canvas/renderer/skia'
-import { getCanvasKit, setCanvasKitLocator } from '#core/canvaskit'
-import { fontManager } from '#core/text/font/manager'
+import { previewSeconds } from '#core/editor/views/preview'
 
+import {
+  applyPlaceholders,
+  buildFrameAck,
+  createWorkerSurfaceRecord,
+  currentTimeOrigin,
+  defaultCancelFrame,
+  defaultLoadCanvasKit,
+  defaultScheduleFrame,
+  hasPendingTileWork,
+  type WorkerSurfaceRecord
+} from './defaults'
 import { applyDocumentDeltaToSurfaces } from './deltas'
 import { installWorkerImagePreviewDecoder } from './images'
+import { closeWorkerLiveImageFrame } from './live-images'
+import { hasActivePreviewMotion } from './motion'
+import { applyWorkerTransientPreviewCommand } from './previews'
 import {
   parseWorkerCommand,
   type CanvasWorkerEndpoint,
   type WorkerCommand,
   type WorkerEvent,
-  type WorkerPlaceholders,
-  type WorkerRenderState,
   type WorkerRuntimeAssets,
-  type WorkerTileMemory
+  type WorkerSetLiveImageCommand,
+  type WorkerTransientPreviewCommand
 } from './protocol'
 import { hydrateWorkerRenderState, restoreWorkerGraphSnapshot } from './snapshot'
 import {
   createWebGL2WorkerSurfaceAllocator,
-  type WorkerAllocatedSurface,
   type WorkerSurfaceAllocator
 } from './surface-allocator'
-
-/** Delay for fallback frame ticks when `requestAnimationFrame` is unavailable (headless Bun/Node). */
-const HEADLESS_FRAME_DELAY_MS = 0
 
 /** Options for {@link createCanvasWorkerRuntime}. */
 export interface CanvasWorkerRuntimeOptions {
@@ -36,6 +44,7 @@ export interface CanvasWorkerRuntimeOptions {
   createImagePreviewDecoder?: () => ImagePreviewDecoder | null
   scheduleFrame?: (callback: () => void) => number
   cancelFrame?: (handle: number) => void
+  getTimeOrigin?: () => number
   onDispose?: () => void
 }
 
@@ -47,76 +56,6 @@ export interface CanvasWorkerRuntime {
 interface MirroredDocument {
   graph: SceneGraph
   revision: number
-}
-
-interface PendingRender {
-  documentRevision: number
-  frameSequence: number
-  state: WorkerRenderState
-}
-
-interface WorkerSurfaceRecord {
-  readonly surfaceId: string
-  readonly documentId: string
-  canvas: OffscreenCanvas | null
-  allocated: WorkerAllocatedSurface | null
-  renderer: SkiaRenderer | null
-  latestRender: PendingRender | null
-  documentColorSpace: ColorProfile
-  wideGamutDisplay: boolean
-  placeholders: WorkerPlaceholders
-  memory: WorkerTileMemory | null
-  suspended: boolean
-  dirty: boolean
-  rafHandle: number | null
-  generation: number
-  disposed: boolean
-}
-
-function defaultLoadCanvasKit(assets: WorkerRuntimeAssets): Promise<CanvasKit> {
-  setCanvasKitLocator(() => assets.canvasKitURL)
-  fontManager.setBundledFontLocator((file) => assets.bundledFontURLs[file] ?? `/${file}`)
-  // Font discovery and online fetches stay on the main thread; the worker only loads forwarded assets.
-  fontManager.setOnlineFontProviders({
-    google: false,
-    fontsource: false,
-    bunny: false,
-    fontshare: false
-  })
-  return getCanvasKit()
-}
-
-function defaultScheduleFrame(callback: () => void): number {
-  if (typeof globalThis.requestAnimationFrame === 'function') {
-    return globalThis.requestAnimationFrame(() => callback())
-  }
-  return Number(setTimeout(callback, HEADLESS_FRAME_DELAY_MS))
-}
-
-function defaultCancelFrame(handle: number): void {
-  if (typeof globalThis.cancelAnimationFrame === 'function') {
-    globalThis.cancelAnimationFrame(handle)
-    return
-  }
-  clearTimeout(handle)
-}
-
-function currentTimeOrigin(): number {
-  return typeof performance !== 'undefined' ? performance.timeOrigin : 0
-}
-
-function hasPendingTileWork(renderer: SkiaRenderer, interactive = false): boolean {
-  return (
-    !interactive &&
-    (renderer.tiledScenePending ||
-      renderer.tiledSceneBackgroundPending ||
-      renderer.tiledScene.hasPendingWork())
-  )
-}
-
-function applyPlaceholders(renderer: SkiaRenderer, placeholders: WorkerPlaceholders): void {
-  renderer.stickyPlaceholder = placeholders.stickyPlaceholder
-  renderer.connectorLabelPlaceholder = placeholders.connectorLabelPlaceholder
 }
 
 /**
@@ -131,9 +70,11 @@ export function createCanvasWorkerRuntime(
   const loadCanvasKit = options.loadCanvasKit ?? defaultLoadCanvasKit
   const scheduleFrame = options.scheduleFrame ?? defaultScheduleFrame
   const cancelFrame = options.cancelFrame ?? defaultCancelFrame
+  const getTimeOrigin = options.getTimeOrigin ?? currentTimeOrigin
 
   let ck: CanvasKit | null = null
   let bootstrapPromise: Promise<CanvasKit> | null = null
+  let timeOriginOffsetMs = 0
   let disposed = false
 
   const documents = new Map<string, MirroredDocument>()
@@ -180,7 +121,8 @@ export function createCanvasWorkerRuntime(
 
     record.dirty = false
     try {
-      const editorState = hydrateWorkerRenderState(pending.state)
+      const frameNow = previewSeconds()
+      const editorState = hydrateWorkerRenderState(pending.state, timeOriginOffsetMs)
       renderer.renderFromEditorState(
         editorState,
         doc.graph,
@@ -192,27 +134,19 @@ export function createCanvasWorkerRuntime(
         pending.state.interactive,
         pending.state.dpr
       )
-      post({
-        type: 'frame-ack',
-        surfaceId: record.surfaceId,
-        pageId: pending.state.currentPageId,
-        documentRevision: doc.revision,
-        frameSequence: pending.frameSequence,
-        renderVersion: pending.state.renderVersion,
-        sceneVersion: pending.state.sceneVersion,
-        navigationGeneration: pending.state.navigation.generation,
-        drawnView: {
-          panX: pending.state.panX,
-          panY: pending.state.panY,
-          zoom: pending.state.zoom
-        },
-        tiledSceneCovered: renderer.tiledSceneCovered,
-        tiledScenePending: renderer.tiledScenePending,
-        tiledSceneBackgroundPending: renderer.tiledSceneBackgroundPending,
-        visibleTileProgress: renderer.tiledScene.visibleTileProgress,
-        hasPendingWork: renderer.tiledScene.hasPendingWork()
-      })
-      if (hasPendingTileWork(renderer, pending.state.interactive)) {
+      post(
+        buildFrameAck(
+          record.surfaceId,
+          doc.revision,
+          pending.frameSequence,
+          pending.state,
+          renderer
+        )
+      )
+      if (
+        hasPendingTileWork(renderer, pending.state.interactive) ||
+        hasActivePreviewMotion(doc.graph, editorState, frameNow)
+      ) {
         requestSurfaceFrame(record)
       }
     } catch (error) {
@@ -231,6 +165,8 @@ export function createCanvasWorkerRuntime(
     const allocated = record.allocated
     record.renderer = null
     record.allocated = null
+    record.previews.clear(renderer)
+    record.liveImages.reset()
     if (renderer && !renderer.isDestroyed()) renderer.destroy()
     allocated?.releaseContext()
   }
@@ -280,6 +216,8 @@ export function createCanvasWorkerRuntime(
     renderer.tracksSceneSettlement = true
     applyPlaceholders(renderer, record.placeholders)
     if (record.memory) renderer.tiledScene.setMemory(record.memory)
+    const doc = documents.get(record.documentId)
+    if (doc) record.previews.rebind(renderer, doc.graph)
 
     record.allocated = allocated
     record.renderer = renderer
@@ -315,7 +253,13 @@ export function createCanvasWorkerRuntime(
     }
   }
 
-  async function handleBootstrap(requestId: number, assets: WorkerRuntimeAssets): Promise<void> {
+  async function handleBootstrap(
+    requestId: number,
+    assets: WorkerRuntimeAssets,
+    mainTimeOrigin: number
+  ): Promise<void> {
+    const workerTimeOrigin = getTimeOrigin()
+    timeOriginOffsetMs = mainTimeOrigin - workerTimeOrigin
     try {
       if (!bootstrapPromise) {
         const loading = loadCanvasKit(assets).then((loaded) => {
@@ -328,11 +272,7 @@ export function createCanvasWorkerRuntime(
         })
       }
       await bootstrapPromise
-      post({
-        type: 'bootstrap-ready',
-        requestId,
-        workerTimeOrigin: currentTimeOrigin()
-      })
+      post({ type: 'bootstrap-ready', requestId, workerTimeOrigin })
     } catch (error) {
       post({
         type: 'bootstrap-error',
@@ -349,6 +289,7 @@ export function createCanvasWorkerRuntime(
       if (record.documentId !== command.documentId || !record.renderer) continue
       record.renderer.tiledScene.invalidateStructure()
       record.renderer.invalidateAllPictures()
+      record.previews.rebind(record.renderer, graph)
       record.dirty = true
       if (record.latestRender && graph.getNode(record.latestRender.state.currentPageId)) {
         requestSurfaceFrame(record)
@@ -362,26 +303,7 @@ export function createCanvasWorkerRuntime(
       existing.disposed = true
       unmountSurface(existing)
     }
-    const record: WorkerSurfaceRecord = {
-      surfaceId: command.surfaceId,
-      documentId: command.documentId,
-      canvas: command.canvas ?? null,
-      allocated: null,
-      renderer: null,
-      latestRender: null,
-      documentColorSpace: command.documentColorSpace,
-      wideGamutDisplay: command.wideGamutDisplay,
-      placeholders: command.placeholders ?? {
-        stickyPlaceholder: null,
-        connectorLabelPlaceholder: null
-      },
-      memory: command.memory ?? null,
-      suspended: false,
-      dirty: false,
-      rafHandle: null,
-      generation: 0,
-      disposed: false
-    }
+    const record = createWorkerSurfaceRecord(command)
     surfaces.set(command.surfaceId, record)
     void mountSurface(record, command.requestId, command.width, command.height)
   }
@@ -435,7 +357,10 @@ export function createCanvasWorkerRuntime(
 
     record.renderer.presentationColorSpace = next.presentation
     record.renderer.replaceSurface(next.surface, { sameContext: next.sameContext })
-    if (!next.sameContext) previous.releaseContext()
+    if (!next.sameContext) {
+      record.liveImages.reset()
+      previous.releaseContext()
+    }
     record.allocated = next
     if (next.presentation !== previous.presentation) {
       post({
@@ -476,16 +401,26 @@ export function createCanvasWorkerRuntime(
     else requestSurfaceFrame(record)
   }
 
+  function isPreviewAnimating(record: WorkerSurfaceRecord): boolean {
+    const pending = record.latestRender
+    const doc = pending ? documents.get(record.documentId) : undefined
+    return Boolean(
+      doc &&
+      pending &&
+      hasActivePreviewMotion(doc.graph, hydrateWorkerRenderState(pending.state, timeOriginOffsetMs))
+    )
+  }
+
   function handleSetSuspended(command: Extract<WorkerCommand, { type: 'set-suspended' }>): void {
     const record = activeSurface(command.surfaceId)
     if (!record) return
     record.suspended = command.suspended
-    if (record.suspended) {
-      cancelSurfaceFrame(record)
-    } else if (
+    if (record.suspended) cancelSurfaceFrame(record)
+    else if (
       record.dirty ||
       (record.renderer &&
-        hasPendingTileWork(record.renderer, record.latestRender?.state.interactive))
+        hasPendingTileWork(record.renderer, record.latestRender?.state.interactive)) ||
+      isPreviewAnimating(record)
     ) {
       requestSurfaceFrame(record)
     }
@@ -511,14 +446,53 @@ export function createCanvasWorkerRuntime(
     requestSurfaceFrame(record)
   }
 
-  function handleCommand(command: WorkerCommand): void {
+  function handlePreviewCommand(command: WorkerTransientPreviewCommand): void {
+    const record = activeSurface(command.surfaceId)
+    if (!record) return
+    const graph = documents.get(record.documentId)?.graph ?? null
+    if (applyWorkerTransientPreviewCommand(ck, record.previews, record.renderer, graph, command)) {
+      record.dirty = true
+      requestSurfaceFrame(record)
+    }
+  }
+
+  function handleSetLiveImage(command: WorkerSetLiveImageCommand): void {
+    const record = activeSurface(command.surfaceId)
+    if (!record) {
+      closeWorkerLiveImageFrame(command.frame)
+      return
+    }
+    const graph = documents.get(record.documentId)?.graph ?? null
+    const result = record.liveImages.apply(record.renderer, graph, command)
+    if (result.bitmapUnsupported) {
+      post({ type: 'live-image-fallback', surfaceId: record.surfaceId, hash: command.hash })
+    }
+    if (result.changed) {
+      record.dirty = true
+      requestSurfaceFrame(record)
+    }
+  }
+
+  function handleSurfaceDynamicCommand(command: WorkerCommand): boolean {
     switch (command.type) {
-      case 'bootstrap':
-        void handleBootstrap(command.requestId, command.assets)
-        return
+      case 'set-transient-preview':
+      case 'delete-transient-preview':
+      case 'clear-transient-previews':
+        handlePreviewCommand(command)
+        return true
+      case 'set-live-image':
+        handleSetLiveImage(command)
+        return true
+      default:
+        return false
+    }
+  }
+
+  function handleDocumentCommand(command: WorkerCommand): boolean {
+    switch (command.type) {
       case 'set-document':
         handleSetDocument(command)
-        return
+        return true
       case 'apply-delta':
         applyDocumentDeltaToSurfaces(
           documents.get(command.documentId),
@@ -526,9 +500,20 @@ export function createCanvasWorkerRuntime(
           command,
           requestSurfaceFrame
         )
-        return
+        return true
       case 'dispose-document':
         documents.delete(command.documentId)
+        return true
+      default:
+        return false
+    }
+  }
+
+  function handleCommand(command: WorkerCommand): void {
+    if (handleDocumentCommand(command) || handleSurfaceDynamicCommand(command)) return
+    switch (command.type) {
+      case 'bootstrap':
+        void handleBootstrap(command.requestId, command.assets, command.mainTimeOrigin)
         return
       case 'attach-surface':
         handleAttachSurface(command)

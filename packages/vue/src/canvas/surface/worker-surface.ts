@@ -4,6 +4,7 @@ import {
   createCanvasWorkerHost,
   createWorkerSceneController,
   type CanvasWorkerHost,
+  type WorkerLiveImageFrame,
   type WorkerPlaceholders,
   type WorkerSceneController,
   type WorkerTileMemory
@@ -15,6 +16,7 @@ import { randomHex } from '@open-pencil/std/random'
 import { supportsWideGamutPresentation } from '#vue/canvas/surface/color-space'
 import { measureAndPinCanvas } from '#vue/canvas/surface/gl-surface'
 import type { PresentingRenderer } from '#vue/canvas/surface/presented'
+import type { WorkerLiveImageSink } from '#vue/canvas/surface/shader/playback'
 import { createShaderRasterizer } from '#vue/canvas/surface/shader/rasterizer'
 import type { UseCanvasOptions } from '#vue/canvas/surface/types'
 import { nextFrame } from '#vue/shared/frame'
@@ -65,6 +67,7 @@ export function createWorkerCanvasSurface({
   let transferred = false
   let active = false
   let released = false
+  let bitmapUnsupported = false
   let lastWidth = 1
   let lastHeight = 1
   let lastDpr = 1
@@ -151,6 +154,9 @@ export function createWorkerCanvasSurface({
         if (isDestroyed()) return
         presentation = nextPresentation
         options?.onPresentation?.(nextPresentation)
+      },
+      onLiveImageFallback() {
+        bitmapUnsupported = true
       }
     })
     controller = nextController
@@ -277,6 +283,22 @@ export function createWorkerCanvasSurface({
     }
   }
 
+  const liveImageSink: WorkerLiveImageSink = {
+    get supportsBitmap() {
+      return !bitmapUnsupported
+    },
+    markBitmapUnsupported() {
+      bitmapUnsupported = true
+    },
+    setLiveImage(hash: string, frame: WorkerLiveImageFrame | null, nodeIds: Iterable<string>) {
+      if (!controller || !isLive()) {
+        if (frame?.kind === 'bitmap') frame.bitmap.close()
+        return false
+      }
+      return controller.setLiveImage(hash, frame, nodeIds)
+    }
+  }
+
   return {
     start,
     renderNow,
@@ -289,6 +311,7 @@ export function createWorkerCanvasSurface({
     destroy: teardown,
     isActive: () => active,
     isTransferred: () => transferred,
-    getPresentation: () => presentation
+    getPresentation: () => presentation,
+    getLiveImageSink: () => (controller && isLive() ? liveImageSink : null)
   }
 }

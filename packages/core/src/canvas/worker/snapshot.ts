@@ -6,6 +6,7 @@ import { resolveEditorProfile } from '#core/editor/views/profile'
 import { deserializeSceneGraph, serializeSceneGraph } from '#core/kiwi/fig/parse/transfer'
 
 import { copyImageEntries } from './images'
+import { cloneWorkerMotionPlayhead, shiftWorkerCanvasView } from './motion'
 import type { WorkerCanvasView, WorkerGraphSnapshot, WorkerRenderState } from './protocol'
 
 /** Input metrics paired with `EditorState` when snapshotting a frame request for the worker. */
@@ -15,6 +16,8 @@ export interface WorkerRenderStateInput {
   dpr: number
   showRulers: boolean
   interactive: boolean
+  /** `mainTimeOrigin - workerTimeOrigin` in ms so live preview clocks align across threads. */
+  timeOriginOffsetMs?: number
 }
 
 /**
@@ -115,6 +118,10 @@ export function captureWorkerRenderState(
     rotationPreview: state.rotationPreview
       ? { nodeId: state.rotationPreview.nodeId, angle: state.rotationPreview.angle }
       : null,
+    motionPlayhead: cloneWorkerMotionPlayhead(state.motionPlayhead),
+    ...(input.timeOriginOffsetMs !== undefined && {
+      timeOriginOffsetMs: input.timeOriginOffsetMs
+    }),
     interactive: input.interactive,
     showRulers: input.showRulers,
     readOnly: profile.readOnly,
@@ -127,12 +134,16 @@ export function captureWorkerRenderState(
 }
 
 /** Hydrates a worker-side `EditorState` suitable for `SkiaRenderer.renderFromEditorState`. */
-export function hydrateWorkerRenderState(snapshot: WorkerRenderState): EditorState {
+export function hydrateWorkerRenderState(
+  snapshot: WorkerRenderState,
+  fallbackTimeOriginOffsetMs = 0
+): EditorState {
   const base = createDefaultEditorState(snapshot.currentPageId)
+  const offsetMs = snapshot.timeOriginOffsetMs ?? fallbackTimeOriginOffsetMs
   return {
     ...base,
     documentKind: snapshot.documentKind,
-    canvasView: snapshot.view,
+    canvasView: shiftWorkerCanvasView(snapshot.view, offsetMs),
     panX: snapshot.panX,
     panY: snapshot.panY,
     zoom: snapshot.zoom,
@@ -145,6 +156,7 @@ export function hydrateWorkerRenderState(snapshot: WorkerRenderState): EditorSta
     editingTextId: snapshot.editingTextId,
     showPixelGrid: snapshot.showPixelGrid,
     rotationPreview: snapshot.rotationPreview,
+    motionPlayhead: snapshot.motionPlayhead,
     hostRestrictions: {
       readOnly: snapshot.readOnly,
       tools: null,

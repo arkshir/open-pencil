@@ -79,7 +79,7 @@ function stubRemote(pageId: string): RemoteCanvasRenderer {
 }
 
 describe('canvas JSX preview with remote renderers', () => {
-  test('skips remote handles without CanvasKit while still recording previews on local renderers', async () => {
+  test('delivers recorded previews to both local and remote renderers and removes them on finish', async () => {
     const ck = await getCanvasKit()
     const store = createEditorStore()
     const local = expectDefined(await createOffscreenRenderer(ck), 'local renderer')
@@ -96,13 +96,39 @@ describe('canvas JSX preview with remote renderers', () => {
       preview.delta('call-1', JSON.stringify({ jsx: '<Frame w={80} h={40} bg="#ff0000" />' }))
       await preview.flush('call-1')
       expect(local.transientPreviews.size).toBe(1)
-      expect(remote.transientPreviews.size).toBe(0)
+      expect(remote.transientPreviews.size).toBe(1)
       preview.finish('call-1')
       expect(local.transientPreviews.size).toBe(0)
+      expect(remote.transientPreviews.size).toBe(0)
     } finally {
       preview.clear()
       store.removeCanvasRenderer(local)
       local.destroy()
+      store.dispose()
+    }
+  })
+
+  test('records previews via store.renderer when only a remote renderer is attached', async () => {
+    const ck = await getCanvasKit()
+    const store = createEditorStore()
+    const remote = stubRemote(store.state.currentPageId)
+    store.addRemoteCanvasRenderer(remote)
+    await store.ensureLocalRenderer(ck)
+    const preview = createCanvasJSXPreview(store, () => store.state.currentPageId, {
+      activeTabOnly: false
+    })
+    try {
+      preview.start('call-remote')
+      preview.delta('call-remote', JSON.stringify({ jsx: '<Frame w={60} h={30} bg="#00aa55" />' }))
+      await preview.flush('call-remote')
+      expect(remote.transientPreviews.size).toBe(1)
+      const [, entry] = expectDefined([...remote.transientPreviews][0], 'remote preview entry')
+      expect(entry.pageId).toBe(store.state.currentPageId)
+      expect(entry.picture.serialize()).toBeInstanceOf(Uint8Array)
+      preview.finish('call-remote')
+      expect(remote.transientPreviews.size).toBe(0)
+    } finally {
+      preview.clear()
       store.dispose()
     }
   })
