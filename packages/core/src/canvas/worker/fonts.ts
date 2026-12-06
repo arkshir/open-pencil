@@ -15,7 +15,7 @@ import type { FontManager } from '#core/text/font/manager'
 import type { FontReplicationResult, FontReplicationUpdate } from '#core/text/font/replication'
 import { collectNodeFontFaceRefs } from '#core/text/requirements/collect'
 
-import type { WorkerCommand, WorkerPlaceholders } from './protocol'
+import type { WorkerCommand, WorkerGraphSnapshot, WorkerPlaceholders } from './protocol'
 
 /** Minimal mirrored-document slice needed by worker font and blocked-node handlers. */
 export interface WorkerFontDocumentLike {
@@ -242,19 +242,40 @@ export function createWorkerFontSync<Surface extends WorkerFontSurfaceLike>(para
   }
 }
 
-/** Applies localized placeholder strings to a worker-side `SkiaRenderer`. */
-export function applyWorkerPlaceholders(
-  renderer: SkiaRenderer,
-  placeholders: WorkerPlaceholders
-): void {
-  renderer.stickyPlaceholder = placeholders.stickyPlaceholder
-  renderer.connectorLabelPlaceholder = placeholders.connectorLabelPlaceholder
-}
-
 /** Whether two {@link WorkerPlaceholders} payloads carry identical strings. */
 export function placeholdersEqual(left: WorkerPlaceholders, right: WorkerPlaceholders): boolean {
   return (
     left.stickyPlaceholder === right.stickyPlaceholder &&
     left.connectorLabelPlaceholder === right.connectorLabelPlaceholder
   )
+}
+
+/** Builds a `set-document` command attaching any currently blocked node IDs for `graph`. */
+export function buildSetDocumentCommand(
+  fonts: FontManager,
+  documentId: string,
+  graph: SceneGraph,
+  documentRevision: number,
+  snapshot: WorkerGraphSnapshot
+): Extract<WorkerCommand, { type: 'set-document' }> {
+  const command: Extract<WorkerCommand, { type: 'set-document' }> = {
+    type: 'set-document',
+    documentId,
+    documentRevision,
+    snapshot
+  }
+  const blockedNodeIds = fonts.blockedNodeIds(graph)
+  if (blockedNodeIds.length > 0) command.blockedNodeIds = blockedNodeIds
+  return command
+}
+
+/** Subscribes `fonts` replication onto a host command poster, transferring each cloned font buffer. */
+export function subscribeHostFontReplication(
+  fonts: FontManager,
+  post: (command: WorkerCommand, transfer?: Transferable[]) => void
+): () => void {
+  return fonts.subscribeReplication((update) => {
+    const transfer: Transferable[] = update.files.map((file) => file.data)
+    post({ type: 'sync-fonts', update }, transfer)
+  })
 }

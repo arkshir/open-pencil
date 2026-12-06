@@ -1,5 +1,6 @@
 import type { ColorProfile, SceneGraph } from '@open-pencil/scene-graph'
 
+import type { TransientCanvasPreview } from '#core/canvas/renderer/transient-previews'
 import type { Editor } from '#core/editor'
 import type { EditorState } from '#core/editor/types'
 import { fontManager, type FontManager } from '#core/text/font/manager'
@@ -10,7 +11,14 @@ import type {
   WorkerResizeSurfaceParams,
   WorkerRestoreSurfaceParams
 } from './host'
-import type { WorkerFrameAck, WorkerPlaceholders, WorkerTileMemory } from './protocol'
+import { closeWorkerLiveImageFrame } from './live-images'
+import { serializeTransientPreviewPicture } from './previews'
+import type {
+  WorkerFrameAck,
+  WorkerLiveImageFrame,
+  WorkerPlaceholders,
+  WorkerTileMemory
+} from './protocol'
 import { createRemoteSceneRenderer, type RemoteSceneRendererHandle } from './remote-renderer'
 import { captureWorkerRenderState } from './snapshot'
 
@@ -31,6 +39,7 @@ export interface WorkerSceneControllerOptions {
   ownsDocument?: boolean
   onFrameAck?: (ack: WorkerFrameAck, renderer: RemoteSceneRendererHandle) => void
   onPresentation?: (presentation: ColorProfile | null) => void
+  onLiveImageFallback?: (hash: string) => void
   onError?: (error: Error) => void
 }
 
@@ -49,6 +58,11 @@ export interface WorkerSceneController {
   setSuspended(suspended: boolean): void
   setTileMemory(memory: WorkerTileMemory): void
   setPlaceholders(placeholders: WorkerPlaceholders): void
+  setLiveImage(
+    hash: string,
+    frame: WorkerLiveImageFrame | null,
+    nodeIds?: Iterable<string>
+  ): boolean
   release(): void
   dispose(): void
 }
@@ -74,12 +88,39 @@ export function createWorkerSceneController(
   let released = false
   let disposed = false
 
+  function syncPreviewToWorker(id: string, preview: TransientCanvasPreview): void {
+    if (!attached || released || disposed || preview.graph !== editor.graph) return
+    const bytes = serializeTransientPreviewPicture(preview)
+    if (!bytes) return
+    host.setTransientPreview({
+      surfaceId,
+      id,
+      pageId: preview.pageId,
+      bytes,
+      replaceId: preview.replaceId,
+      insertIndex: preview.insertIndex
+    })
+  }
+
+  function resyncActivePreviews(): void {
+    for (const [id, preview] of remoteRenderer.transientPreviews) {
+      if (preview.graph === editor.graph) syncPreviewToWorker(id, preview)
+    }
+  }
+
   const remoteRenderer = createRemoteSceneRenderer({
     surfaceId,
     tracksSceneSettlement: options.tracksSceneSettlement ?? true,
     connectorLabelPlaceholder: options.connectorLabelPlaceholder ?? null,
     onProfilerVisibilityChange: (visible) => {
       if (attached && !disposed) host.setProfilerVisible(surfaceId, visible)
+    },
+    onTransientPreviewSet: syncPreviewToWorker,
+    onTransientPreviewDelete: (id) => {
+      if (attached && !released && !disposed) host.deleteTransientPreview(surfaceId, id)
+    },
+    onTransientPreviewClear: () => {
+      if (attached && !released && !disposed) host.clearTransientPreviews(surfaceId)
     }
   })
 
@@ -103,6 +144,11 @@ export function createWorkerSceneController(
 
   const stopGraphReplaced = editor.onEditorEvent('graph:replaced', () => {
     if (disposed || (!hasSurface && documentRevision === 0)) return
+    if (attached && !released) {
+      for (const [id, preview] of remoteRenderer.transientPreviews) {
+        if (preview.graph !== editor.graph) host.deleteTransientPreview(surfaceId, id)
+      }
+    }
     syncSnapshotNow()
   })
 
@@ -139,6 +185,10 @@ export function createWorkerSceneController(
     onPresentation(presentation) {
       if (disposed) return
       options.onPresentation?.(presentation)
+    },
+    onLiveImageFallback(hash) {
+      if (disposed) return
+      options.onLiveImageFallback?.(hash)
     },
     onError(error) {
       if (disposed) return
@@ -190,6 +240,7 @@ export function createWorkerSceneController(
     attached = true
     released = false
     if (isGraphOutOfSync()) syncSnapshotNow()
+    resyncActivePreviews()
     editor.addRemoteCanvasRenderer(remoteRenderer)
     if (options.ensureLocalRenderer !== false && !editor.renderer) {
       void editor.ensureLocalRenderer().catch(() => undefined)
@@ -216,7 +267,8 @@ export function createWorkerSceneController(
       viewportHeight,
       dpr,
       showRulers: shouldShowRulers(),
-      interactive: editor.isInteractiveEditing()
+      interactive: editor.isInteractiveEditing(),
+      timeOriginOffsetMs: host.getTimeOriginOffsetMs()
     })
     frameSequence++
     remoteRenderer.markFrameSent({
@@ -248,6 +300,18 @@ export function createWorkerSceneController(
     remoteRenderer.connectorLabelPlaceholder = placeholders.connectorLabelPlaceholder
     if (disposed || !attached || released) return
     host.setPlaceholders(surfaceId, placeholders)
+  }
+
+  function setLiveImage(
+    hash: string,
+    frame: WorkerLiveImageFrame | null,
+    nodeIds: Iterable<string> = []
+  ): boolean {
+    if (disposed || !attached || released) {
+      closeWorkerLiveImageFrame(frame)
+      return false
+    }
+    return host.setLiveImage({ surfaceId, hash, nodeIds: [...nodeIds], frame })
   }
 
   function release(): void {
@@ -291,6 +355,7 @@ export function createWorkerSceneController(
     setSuspended,
     setTileMemory,
     setPlaceholders,
+    setLiveImage,
     release,
     dispose
   }

@@ -1,6 +1,7 @@
 import type { SceneNode } from '@open-pencil/scene-graph'
 
 import { nextFrame } from '#core/editor/next-frame'
+import { isLocalCanvasRenderer } from '#core/editor/renderers'
 import type { EditorContext } from '#core/editor/types'
 
 import { createMotionActions } from './motion'
@@ -30,10 +31,21 @@ export function createCanvasViewActions(
 
   let cancelFrame: (() => void) | null = null
 
+  function needsMainThreadPlayLoop(): boolean {
+    let hasRemoteScene = false
+    for (const renderer of ctx.getRenderers()) {
+      if (!renderer.tracksSceneSettlement) continue
+      if (isLocalCanvasRenderer(renderer)) return true
+      hasRemoteScene = true
+    }
+    return !hasRemoteScene
+  }
+
   /**
    * Repaints the canvas each frame while preview plays a timeline on the page, so the canvas draws
    * every frame's motion at its moment; stops once preview is paused, left, or has nothing left
-   * moving, after drawing the moment the last timeline ended on.
+   * moving, after drawing the moment the last timeline ended on. When only remote scene renderers
+   * are attached, the initial repaint hands the timeline clock to each worker's own frame loop.
    */
   function playFrames(): void {
     cancelFrame?.()
@@ -42,6 +54,7 @@ export function createCanvasViewActions(
     if (view.id !== 'play' || view.motion.pausedAt !== null) return
     if (previewFrames(ctx.graph, ctx.state.currentPageId).length === 0) return
     ctx.requestRepaint()
+    if (!needsMainThreadPlayLoop()) return
     if (!previewMoving(ctx.graph, ctx.state.currentPageId, view.motion, previewSeconds())) return
     cancelFrame = nextFrame(() => {
       cancelFrame = null
@@ -112,8 +125,7 @@ export function createCanvasViewActions(
    * previewing or no frame on the page animates.
    */
   function playMotionState(): 'playing' | 'paused' | null {
-    void ctx.state.sceneVersion
-    const view = ctx.state.canvasView
+    const { sceneVersion: _sceneVersion, canvasView: view } = ctx.state
     if (view.id !== 'play' || previewFrames(ctx.graph, ctx.state.currentPageId).length === 0)
       return null
     return view.motion.pausedAt === null ? 'playing' : 'paused'

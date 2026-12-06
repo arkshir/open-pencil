@@ -6,6 +6,9 @@ import { DEADLINE_MS, withDeadline } from '@open-pencil/std/timing'
 import { locateCanvasKitFile } from '#core/canvaskit'
 import { fontManager, type FontManager } from '#core/text/font/manager'
 
+import { currentTimeOrigin } from './defaults'
+import { buildSetDocumentCommand, subscribeHostFontReplication } from './fonts'
+import { buildSetLiveImageTransfer, closeWorkerLiveImageFrame } from './live-images'
 import {
   createDefaultCanvasWorker,
   parseWorkerEvent,
@@ -14,6 +17,7 @@ import {
   type WorkerCommand,
   type WorkerEvent,
   type WorkerFrameAck,
+  type WorkerLiveImageFrame,
   type WorkerPlaceholders,
   type WorkerRenderState,
   type WorkerRuntimeAssets,
@@ -29,12 +33,14 @@ export interface CanvasWorkerHostOptions {
   baseURL?: string
   bootstrapTimeoutMs?: number
   surfaceTimeoutMs?: number
+  getTimeOrigin?: () => number
 }
 
 /** Per-surface event callbacks subscribed on a {@link CanvasWorkerHost}. */
 export interface WorkerSurfaceEventHandlers {
   onFrameAck?: (ack: WorkerFrameAck) => void
   onPresentation?: (presentation: ColorProfile | null) => void
+  onLiveImageFallback?: (hash: string) => void
   onError?: (error: Error) => void
 }
 
@@ -85,9 +91,28 @@ export interface WorkerRenderParams {
   suspended?: boolean
 }
 
+/** Parameters for posting a serialized transient `SkPicture` preview to a worker surface. */
+export interface WorkerSetTransientPreviewParams {
+  surfaceId: string
+  id: string
+  pageId: string
+  bytes: Uint8Array
+  replaceId?: string
+  insertIndex?: number
+}
+
+/** Parameters for forwarding or clearing a live shader image frame on a worker surface. */
+export interface WorkerSetLiveImageParams {
+  surfaceId: string
+  hash: string
+  nodeIds: readonly string[]
+  frame: WorkerLiveImageFrame | null
+}
+
 /** Host-side client wrapping one canvas render worker endpoint. */
 export interface CanvasWorkerHost {
   bootstrap(signal?: AbortSignal): Promise<{ workerTimeOrigin: number }>
+  getTimeOriginOffsetMs(): number | undefined
   syncDocument(documentId: string, graph: SceneGraph, documentRevision: number): void
   updateBlockedNodes(
     documentId: string,
@@ -106,6 +131,10 @@ export interface CanvasWorkerHost {
   setTileMemory(surfaceId: string, memory: WorkerTileMemory): void
   setPlaceholders(surfaceId: string, placeholders: WorkerPlaceholders): void
   setProfilerVisible(surfaceId: string, visible: boolean): void
+  setTransientPreview(params: WorkerSetTransientPreviewParams): void
+  deleteTransientPreview(surfaceId: string, id: string): void
+  clearTransientPreviews(surfaceId: string): void
+  setLiveImage(params: WorkerSetLiveImageParams): boolean
   onSurfaceEvent(surfaceId: string, handlers: WorkerSurfaceEventHandlers): () => void
   onWorkerError(listener: (error: Error) => void): () => void
   dispose(): void
@@ -122,20 +151,18 @@ function eventToError(event: ErrorEvent, fallback: string): Error {
   return new Error(event.message || fallback)
 }
 
-function currentTimeOrigin(): number {
-  return typeof performance !== 'undefined' ? performance.timeOrigin : 0
-}
-
 /** Creates a framework-neutral host client that speaks the validated canvas worker protocol. */
 export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): CanvasWorkerHost {
   const workerFactory: CanvasWorkerFactory = options.workerFactory ?? createDefaultCanvasWorker
   const fonts = options.fonts ?? fontManager
   const bootstrapTimeoutMs = options.bootstrapTimeoutMs ?? DEADLINE_MS.request
   const surfaceTimeoutMs = options.surfaceTimeoutMs ?? DEADLINE_MS.request
+  const getTimeOrigin = options.getTimeOrigin ?? currentTimeOrigin
 
   let endpoint: CanvasWorkerEndpoint | null = null
   let stopFontReplication: (() => void) | null = null
   let nextRequestId = 1
+  let timeOriginOffsetMs: number | undefined
   let disposed = false
 
   interface PendingBootstrap {
@@ -202,14 +229,6 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
     for (const pending of bootstrapRequests.values()) active.postMessage(pending.command)
   }
 
-  function startFontReplication(): void {
-    if (disposed || !endpoint || stopFontReplication) return
-    stopFontReplication = fonts.subscribeReplication((update) => {
-      const transfer: Transferable[] = update.files.map((file) => file.data)
-      postCommand({ type: 'sync-fonts', update }, transfer)
-    })
-  }
-
   function settleBootstrap(
     requestId: number,
     outcome: { value: { workerTimeOrigin: number } } | { error: string }
@@ -221,7 +240,10 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
       pending.deferred.reject(new Error(outcome.error))
       return
     }
-    startFontReplication()
+    timeOriginOffsetMs = pending.command.mainTimeOrigin - outcome.value.workerTimeOrigin
+    if (!disposed && endpoint && !stopFontReplication) {
+      stopFontReplication = subscribeHostFontReplication(fonts, postCommand)
+    }
     pending.deferred.resolve(outcome.value)
   }
 
@@ -247,6 +269,9 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
         return
       case 'frame-ack':
         notifySurface(event.surfaceId, (handler) => handler.onFrameAck?.(event))
+        return
+      case 'live-image-fallback':
+        notifySurface(event.surfaceId, (handler) => handler.onLiveImageFallback?.(event.hash))
         return
       case 'worker-error': {
         const error = new Error(event.error)
@@ -302,7 +327,7 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
       type: 'bootstrap',
       requestId,
       assets,
-      mainTimeOrigin: currentTimeOrigin()
+      mainTimeOrigin: getTimeOrigin()
     }
     bootstrapRequests.set(requestId, { deferred, command })
     try {
@@ -341,15 +366,10 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
 
   function syncDocument(documentId: string, graph: SceneGraph, documentRevision: number): void {
     const { snapshot, transfer } = captureWorkerGraphSnapshot(graph)
-    const blockedNodeIds = fonts.blockedNodeIds(graph)
-    const command: Extract<WorkerCommand, { type: 'set-document' }> = {
-      type: 'set-document',
-      documentId,
-      documentRevision,
-      snapshot
-    }
-    if (blockedNodeIds.length > 0) command.blockedNodeIds = blockedNodeIds
-    postCommand(command, transfer)
+    postCommand(
+      buildSetDocumentCommand(fonts, documentId, graph, documentRevision, snapshot),
+      transfer
+    )
   }
 
   function updateBlockedNodes(
@@ -468,6 +488,53 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
     postCommand({ type: 'set-profiler-visible', surfaceId, visible })
   }
 
+  function setTransientPreview(params: WorkerSetTransientPreviewParams): void {
+    // Copy into a dedicated ArrayBuffer before transfer so callers/WASM buffers never detach.
+    const bytes = params.bytes.slice()
+    postCommand(
+      {
+        type: 'set-transient-preview',
+        surfaceId: params.surfaceId,
+        id: params.id,
+        pageId: params.pageId,
+        bytes,
+        ...(params.replaceId !== undefined && { replaceId: params.replaceId }),
+        ...(params.insertIndex !== undefined && { insertIndex: params.insertIndex })
+      },
+      [bytes.buffer]
+    )
+  }
+
+  function deleteTransientPreview(surfaceId: string, id: string): void {
+    postCommand({ type: 'delete-transient-preview', surfaceId, id })
+  }
+
+  function clearTransientPreviews(surfaceId: string): void {
+    postCommand({ type: 'clear-transient-previews', surfaceId })
+  }
+
+  function setLiveImage(params: WorkerSetLiveImageParams): boolean {
+    const active = endpoint
+    if (disposed || !active) {
+      closeWorkerLiveImageFrame(params.frame)
+      return false
+    }
+    const { command, transfer } = buildSetLiveImageTransfer(
+      params.surfaceId,
+      params.hash,
+      params.nodeIds,
+      params.frame
+    )
+    try {
+      if (transfer.length > 0) active.postMessage(command, transfer)
+      else active.postMessage(command)
+      return true
+    } catch {
+      closeWorkerLiveImageFrame(params.frame)
+      return false
+    }
+  }
+
   function onSurfaceEvent(surfaceId: string, handlers: WorkerSurfaceEventHandlers): () => void {
     let listeners = surfaceListeners.get(surfaceId)
     if (!listeners) {
@@ -505,6 +572,7 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
 
   return {
     bootstrap,
+    getTimeOriginOffsetMs: () => timeOriginOffsetMs,
     syncDocument,
     updateBlockedNodes,
     disposeDocument,
@@ -518,6 +586,10 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
     setTileMemory,
     setPlaceholders,
     setProfilerVisible,
+    setTransientPreview,
+    deleteTransientPreview,
+    clearTransientPreviews,
+    setLiveImage,
     onSurfaceEvent,
     onWorkerError,
     dispose
