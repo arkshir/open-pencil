@@ -97,25 +97,45 @@ export function invalidateBooleanAncestors(
   }
 }
 
-function invalidateRenderersForChange(
+/** Invalidates every renderer cache affected by updating `changes` on `id`. */
+export function invalidateRenderersForNodeChange(
   graph: SceneGraph,
   renderers: Iterable<GraphEventRenderer>,
   id: string,
   changes: Partial<SceneNode>,
-  invalidateNodePicture: boolean
-) {
-  const invalidation = rendererInvalidationForChanges(changes, { preview: !invalidateNodePicture })
+  options: { preview: boolean }
+): void {
+  const invalidation = rendererInvalidationForChanges(changes, options)
   // From the layer itself: a boolean operation's own change, such as its operation, counts too.
   invalidateBooleanAncestors(graph, renderers, id)
+  const keys = Object.keys(changes) as (keyof SceneNode)[]
+  const structural = keys.some((key) => TILED_CHUNK_TOPOLOGY_KEYS.has(key))
   for (const renderer of renderers) {
     if (invalidation.geometryCache) renderer.invalidateVectorPath(id)
-    if (invalidation.nodePicture)
-      renderer.invalidateNodePicture(id, Object.keys(changes) as (keyof SceneNode)[])
-    if (Object.keys(changes).some((key) => TILED_CHUNK_TOPOLOGY_KEYS.has(key as keyof SceneNode))) {
+    if (invalidation.nodePicture) renderer.invalidateNodePicture(id, keys)
+    if (structural) {
       renderer.tiledScene.invalidateStructure(id, graph.getNode(id)?.parentId ?? null)
     } else {
       renderer.tiledScene.invalidateNode(id, graph)
     }
+  }
+}
+
+/** Tells every renderer a layer was added, removed, or moved under `parentId`. */
+export function invalidateRenderersForStructure(
+  graph: SceneGraph,
+  renderers: Iterable<GraphEventRenderer>,
+  nodeId: string,
+  parentId?: string | null
+): void {
+  const parent = parentId ?? graph.getNode(nodeId)?.parentId ?? null
+  invalidateBooleanAncestors(graph, renderers, parent)
+  for (const renderer of renderers) {
+    renderer.invalidateNodePicture(nodeId)
+    if (parent) {
+      renderer.redrawPatternTargetsAround(parent)
+    }
+    renderer.tiledScene.invalidateStructure(nodeId, parent)
   }
 }
 
@@ -143,36 +163,22 @@ export function createGraphEventSubscription(options: GraphEventOptions) {
 
   function onNodeUpdated(id: string, changes: Partial<SceneNode>) {
     const graph = options.getGraph()
-    invalidateRenderersForChange(graph, options.getRenderers(), id, changes, true)
+    invalidateRenderersForNodeChange(graph, options.getRenderers(), id, changes, { preview: false })
     options.emitEditorEvent('node:updated', id, changes)
     options.scheduleComponentSync(id)
     requestRenderFor(graph)
   }
 
   function onNodePreviewUpdated(id: string, changes: Partial<SceneNode>) {
-    const { nodePicture } = rendererInvalidationForChanges(changes, { preview: true })
-    invalidateRenderersForChange(
-      options.getGraph(),
-      options.getRenderers(),
-      id,
-      changes,
-      nodePicture
-    )
+    invalidateRenderersForNodeChange(options.getGraph(), options.getRenderers(), id, changes, {
+      preview: true
+    })
     options.emitEditorEvent('node:previewUpdated', id, changes)
   }
 
   /** Tells the renderers a layer was added, removed, or moved under `parentId`. */
   function invalidateStructure(nodeId: string, parentId?: string | null) {
-    const graph = options.getGraph()
-    const parent = parentId ?? graph.getNode(nodeId)?.parentId ?? null
-    invalidateBooleanAncestors(graph, options.getRenderers(), parent)
-    for (const renderer of options.getRenderers()) {
-      renderer.invalidateNodePicture(nodeId)
-      if (parent) {
-        renderer.redrawPatternTargetsAround(parent)
-      }
-      renderer.tiledScene.invalidateStructure(nodeId, parent)
-    }
+    invalidateRenderersForStructure(options.getGraph(), options.getRenderers(), nodeId, parentId)
   }
 
   function onNodeStructureChanged(nodeId: string, parentId?: string | null) {

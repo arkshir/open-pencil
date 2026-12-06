@@ -5,11 +5,15 @@ import {
   workerEventSchema,
   type motionPlayheadSchema,
   type workerCanvasViewSchema,
+  type workerGraphDeltaSchema,
   type workerGraphSnapshotSchema,
   type workerLiveImageFrameSchema,
+  type workerNodePreviewUpdateSchema,
+  type workerNodeUpsertSchema,
   type workerPlaceholdersSchema,
   type workerRenderStateSchema,
   type workerRuntimeAssetsSchema,
+  type workerStructureInvalidationSchema,
   type workerTileMemorySchema
 } from './schema'
 
@@ -18,6 +22,10 @@ export type WorkerRuntimeAssets = v.InferOutput<typeof workerRuntimeAssetsSchema
 export type WorkerCanvasView = v.InferOutput<typeof workerCanvasViewSchema>
 export type WorkerTileMemory = v.InferOutput<typeof workerTileMemorySchema>
 export type WorkerPlaceholders = v.InferOutput<typeof workerPlaceholdersSchema>
+export type WorkerNodeUpsert = v.InferOutput<typeof workerNodeUpsertSchema>
+export type WorkerNodePreviewUpdate = v.InferOutput<typeof workerNodePreviewUpdateSchema>
+export type WorkerStructureInvalidation = v.InferOutput<typeof workerStructureInvalidationSchema>
+export type WorkerGraphDelta = v.InferOutput<typeof workerGraphDeltaSchema>
 export type WorkerGraphSnapshot = v.InferOutput<typeof workerGraphSnapshotSchema>
 export type WorkerRenderState = v.InferOutput<typeof workerRenderStateSchema>
 export type WorkerLiveImageFrame = v.InferOutput<typeof workerLiveImageFrameSchema>

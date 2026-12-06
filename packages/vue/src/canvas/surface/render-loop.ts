@@ -65,6 +65,11 @@ export function createCanvasRenderLoop(
   let lastRenderVersion = -1
   let lastCanvasVersion = -1
   let lastSelectedIds: Set<string> | null = null
+  let lastPanX = Number.NaN
+  let lastPanY = Number.NaN
+  let lastZoom = Number.NaN
+  let lastNavigationPhase: EditorState['navigation']['phase'] | undefined
+  let lastNavigationGeneration = -1
   let suspended = false
 
   function updateSuspended(next: boolean) {
@@ -87,7 +92,19 @@ export function createCanvasRenderLoop(
     const versionChanged = state.renderVersion !== lastRenderVersion
     const sceneChanged = state.canvasVersion !== lastCanvasVersion
     const selectionChanged = state.selectedIds !== lastSelectedIds
-    if (dirty || versionChanged || sceneChanged || selectionChanged) {
+    const viewportChanged =
+      state.panX !== lastPanX || state.panY !== lastPanY || state.zoom !== lastZoom
+    const navigationChanged =
+      state.navigation.phase !== lastNavigationPhase ||
+      state.navigation.generation !== lastNavigationGeneration
+    if (
+      dirty ||
+      versionChanged ||
+      sceneChanged ||
+      selectionChanged ||
+      viewportChanged ||
+      navigationChanged
+    ) {
       dirty = false
       renderNow()
     }
@@ -107,6 +124,7 @@ export function createCanvasRenderLoop(
   const unsubscribe = [
     editor.onEditorEvent('render:requested', scheduleDirtyFrame),
     editor.onEditorEvent('viewport:changed', scheduleFrame),
+    editor.onEditorEvent('navigation:changed', scheduleFrame),
     editor.onEditorEvent('repaint:requested', scheduleDirtyFrame)
   ]
 
@@ -119,6 +137,11 @@ export function createCanvasRenderLoop(
     lastRenderVersion = state.renderVersion
     lastCanvasVersion = state.canvasVersion
     lastSelectedIds = state.selectedIds
+    lastPanX = state.panX
+    lastPanY = state.panY
+    lastZoom = state.zoom
+    lastNavigationPhase = state.navigation.phase
+    lastNavigationGeneration = state.navigation.generation
   }
 
   function pause() {

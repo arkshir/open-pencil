@@ -28,6 +28,7 @@ export interface RemoteSceneRendererOptions {
   connectorLabelPlaceholder?: string | null
   onProfilerVisibilityChange?: (visible: boolean) => void
   onForgetImage?: (hash: string) => void
+  onRedrawNode?: (nodeId: string) => void
   onTransientPreviewSet?: (id: string, preview: TransientCanvasPreview) => void
   onTransientPreviewDelete?: (id: string) => void
   onTransientPreviewClear?: () => void
@@ -72,6 +73,7 @@ export function createRemoteSceneRenderer(
     surfaceId,
     onProfilerVisibilityChange,
     onForgetImage,
+    onRedrawNode,
     onTransientPreviewSet,
     onTransientPreviewDelete,
     onTransientPreviewClear
@@ -266,8 +268,9 @@ export function createRemoteSceneRenderer(
     redrawPatternTargetsAround() {
       markPending()
     },
-    redrawNode() {
+    redrawNode(nodeId: string) {
       markPending()
+      onRedrawNode?.(nodeId)
     },
     forgetImage(hash: string) {
       markPending()

@@ -1,6 +1,7 @@
 import type { CanvasKit } from '@open-pencil/canvaskit'
 import { errorMessage } from '@open-pencil/std/errors'
 
+import type { ImagePreviewDecoder } from '#core/canvas/images/previews'
 import { SkiaRenderer } from '#core/canvas/renderer/skia'
 import { previewSeconds } from '#core/editor/views/preview'
 import { fontManager, type FontManager } from '#core/text/font/manager'
@@ -13,6 +14,7 @@ import {
   postMountReady,
   prepareSurfaceRestore,
   releaseMirroredDocument,
+  resizeWorkerSurfaceGuarded,
   type MirroredDocumentRecord
 } from './context-lifecycle'
 import {
@@ -26,9 +28,12 @@ import {
   hasPendingTileWork,
   type WorkerSurfaceRecord
 } from './defaults'
+import { applyDocumentDeltaToSurfaces } from './deltas'
 import { createWorkerFontSync, placeholdersEqual } from './fonts'
+import { installWorkerImagePreviewDecoder } from './images'
 import { closeWorkerLiveImageFrame } from './live-images'
 import { hasActivePreviewMotion } from './motion'
+import { bitmapDimensions, shouldEmitFrameAck, syncSurfaceDocumentColorSpace } from './presentation'
 import { applyWorkerTransientPreviewCommand } from './previews'
 import {
   parseWorkerCommand,
@@ -49,6 +54,7 @@ import {
 export interface CanvasWorkerRuntimeOptions {
   surfaceAllocator?: WorkerSurfaceAllocator
   loadCanvasKit?: (assets: WorkerRuntimeAssets) => Promise<CanvasKit>
+  createImagePreviewDecoder?: () => ImagePreviewDecoder | null
   fonts?: FontManager
   scheduleFrame?: (callback: () => void) => number
   cancelFrame?: (handle: number) => void
@@ -140,6 +146,7 @@ export function createCanvasWorkerRuntime(
       return
     }
 
+    const wasDirty = record.dirty
     record.dirty = false
     try {
       const frameNow = previewSeconds()
@@ -155,19 +162,17 @@ export function createCanvasWorkerRuntime(
         pending.state.interactive,
         pending.state.dpr
       )
-      post(
-        buildFrameAck(
-          record.surfaceId,
-          doc.revision,
-          pending.frameSequence,
-          pending.state,
-          renderer
-        )
+      const ack = buildFrameAck(
+        record.surfaceId,
+        doc.revision,
+        pending.frameSequence,
+        pending.state,
+        renderer
       )
-      if (
-        hasPendingTileWork(renderer) ||
-        hasActivePreviewMotion(doc.graph, editorState, frameNow)
-      ) {
+      const activeMotion = hasActivePreviewMotion(doc.graph, editorState, frameNow)
+      if (shouldEmitFrameAck(record.lastAck, ack, wasDirty || activeMotion)) post(ack)
+      record.lastAck = ack
+      if (hasPendingTileWork(renderer, pending.state.interactive) || activeMotion) {
         requestSurfaceFrame(record)
       }
     } catch (error) {
@@ -187,6 +192,7 @@ export function createCanvasWorkerRuntime(
     const allocated = record.allocated
     record.renderer = null
     record.allocated = null
+    record.lastAck = null
     record.previews.clear(renderer)
     record.liveImages.reset()
     if (renderer && !renderer.isDestroyed()) renderer.destroy()
@@ -197,9 +203,13 @@ export function createCanvasWorkerRuntime(
     record: WorkerSurfaceRecord,
     requestId: number | null,
     width: number,
-    height: number
+    height: number,
+    dpr: number
   ): Promise<void> {
     unmountSurface(record)
+    record.width = width
+    record.height = height
+    record.dpr = dpr
     const generation = record.generation
     record.pendingMountRequestId = requestId
     if (!ck) {
@@ -211,10 +221,11 @@ export function createCanvasWorkerRuntime(
       )
       return
     }
+    const bitmap = bitmapDimensions(width, height, dpr)
     const allocated = surfaceAllocator.create(ck, {
       canvas: record.canvas,
-      width,
-      height,
+      width: bitmap.width,
+      height: bitmap.height,
       documentColorSpace: record.documentColorSpace,
       wideGamutDisplay: record.wideGamutDisplay
     })
@@ -223,6 +234,11 @@ export function createCanvasWorkerRuntime(
       return
     }
     const renderer = new SkiaRenderer(ck, allocated.surface, allocated.glContext)
+    const wakePreview = () => {
+      record.dirty = true
+      requestSurfaceFrame(record)
+    }
+    installWorkerImagePreviewDecoder(renderer, wakePreview, options.createImagePreviewDecoder)
     renderer.presentationColorSpace = allocated.presentation
     renderer.tracksSceneSettlement = true
     applyPlaceholders(renderer, record.placeholders)
@@ -293,6 +309,7 @@ export function createCanvasWorkerRuntime(
     })
     for (const record of surfaces.values()) {
       if (record.documentId !== command.documentId || !record.renderer) continue
+      syncSurfaceDocumentColorSpace(ck, surfaceAllocator, record, graph.documentColorSpace, post)
       record.renderer.tiledScene.invalidateStructure()
       record.renderer.invalidateAllPictures()
       record.previews.rebind(record.renderer, graph)
@@ -310,16 +327,18 @@ export function createCanvasWorkerRuntime(
     bindSurfaceContextLifecycle(record, {
       isRuntimeDisposed: () => disposed,
       unmount: unmountSurface,
-      remount: (target) =>
+      remount: (target) => {
         void mountSurface(
           target,
           target.pendingMountRequestId,
-          target.pixelWidth,
-          target.pixelHeight
+          target.width,
+          target.height,
+          target.dpr
         )
+      }
     })
     surfaces.set(command.surfaceId, record)
-    void mountSurface(record, command.requestId, command.width, command.height)
+    void mountSurface(record, command.requestId, command.width, command.height, command.dpr)
   }
 
   function handleRestoreSurface(
@@ -336,57 +355,14 @@ export function createCanvasWorkerRuntime(
       return
     }
     prepareSurfaceRestore(record, command)
-    void mountSurface(record, command.requestId, command.width, command.height)
+    void mountSurface(record, command.requestId, command.width, command.height, command.dpr)
   }
 
   function handleResizeSurface(command: Extract<WorkerCommand, { type: 'resize-surface' }>): void {
     const record = surfaces.get(command.surfaceId)
-    if (!ck || !record || record.disposed) return
-
-    record.pixelWidth = command.width
-    record.pixelHeight = command.height
-    if (command.documentColorSpace) record.documentColorSpace = command.documentColorSpace
-    if (command.wideGamutDisplay !== undefined) record.wideGamutDisplay = command.wideGamutDisplay
-    if (record.contextLost || !record.renderer || !record.allocated) return
-
-    const request = {
-      canvas: record.canvas,
-      width: command.width,
-      height: command.height,
-      documentColorSpace: record.documentColorSpace,
-      wideGamutDisplay: record.wideGamutDisplay
+    if (record && resizeWorkerSurfaceGuarded(ck, surfaceAllocator, record, command, post)) {
+      requestSurfaceFrame(record)
     }
-    const previous = record.allocated
-    if (isWebGLContextLost(previous.glContext)) return
-    const next =
-      surfaceAllocator.resize?.(ck, previous, request) ?? surfaceAllocator.create(ck, request)
-    if (!next) {
-      if (isWebGLContextLost(previous.glContext)) return
-      post({ type: 'surface-presentation', surfaceId: record.surfaceId, presentation: null })
-      post({
-        type: 'worker-error',
-        surfaceId: record.surfaceId,
-        error: 'Failed to resize WebGL2 surface in the render worker'
-      })
-      return
-    }
-
-    record.renderer.presentationColorSpace = next.presentation
-    record.renderer.replaceSurface(next.surface, { sameContext: next.sameContext })
-    if (!next.sameContext) {
-      record.liveImages.reset()
-      previous.releaseContext()
-    }
-    record.allocated = next
-    if (next.presentation !== previous.presentation) {
-      post({
-        type: 'surface-presentation',
-        surfaceId: record.surfaceId,
-        presentation: next.presentation
-      })
-    }
-    record.dirty = true
-    requestSurfaceFrame(record)
   }
 
   function activeSurface(surfaceId: string): WorkerSurfaceRecord | null {
@@ -407,6 +383,10 @@ export function createCanvasWorkerRuntime(
   function handleRender(command: Extract<WorkerCommand, { type: 'render' }>): void {
     const record = activeSurface(command.surfaceId)
     if (!record) return
+    record.renderer?.tiledScene.cancelStaleJobs(
+      command.state.navigation.generation,
+      command.state.canvasVersion
+    )
     record.latestRender = {
       documentRevision: command.documentRevision,
       frameSequence: command.frameSequence,
@@ -435,7 +415,8 @@ export function createCanvasWorkerRuntime(
     if (record.suspended) cancelSurfaceFrame(record)
     else if (
       record.dirty ||
-      (record.renderer && hasPendingTileWork(record.renderer)) ||
+      (record.renderer &&
+        hasPendingTileWork(record.renderer, record.latestRender?.state.interactive)) ||
       isPreviewAnimating(record)
     ) {
       requestSurfaceFrame(record)
@@ -504,6 +485,27 @@ export function createCanvasWorkerRuntime(
     }
   }
 
+  function handleDocumentCommand(command: WorkerCommand): boolean {
+    switch (command.type) {
+      case 'set-document':
+        handleSetDocument(command)
+        return true
+      case 'apply-delta':
+        applyDocumentDeltaToSurfaces(
+          documents.get(command.documentId),
+          surfaces.values(),
+          command,
+          requestSurfaceFrame
+        )
+        return true
+      case 'dispose-document':
+        releaseMirroredDocument(documents, surfaces.values(), command.documentId)
+        return true
+      default:
+        return false
+    }
+  }
+
   function handleReleaseSurface(surfaceId: string): void {
     const record = activeSurface(surfaceId)
     if (!record) return
@@ -513,16 +515,16 @@ export function createCanvasWorkerRuntime(
   }
 
   function handleCommand(command: WorkerCommand): void {
-    if (fontSync.handleCommand(command) || handleSurfaceDynamicCommand(command)) return
+    if (
+      handleDocumentCommand(command) ||
+      fontSync.handleCommand(command) ||
+      handleSurfaceDynamicCommand(command)
+    ) {
+      return
+    }
     switch (command.type) {
       case 'bootstrap':
         void handleBootstrap(command.requestId, command.assets, command.mainTimeOrigin)
-        return
-      case 'set-document':
-        handleSetDocument(command)
-        return
-      case 'dispose-document':
-        releaseMirroredDocument(documents, surfaces.values(), command.documentId)
         return
       case 'attach-surface':
         handleAttachSurface(command)

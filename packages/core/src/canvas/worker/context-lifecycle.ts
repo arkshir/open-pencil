@@ -3,7 +3,9 @@ import type { ColorProfile } from '@open-pencil/scene-graph'
 
 import type { WorkerSurfaceRecord } from './defaults'
 import type { WorkerFontDocumentLike } from './fonts'
+import { resizeWorkerSurface } from './presentation'
 import type { WorkerCommand, WorkerEvent } from './protocol'
+import type { WorkerSurfaceAllocator } from './surface-allocator'
 
 type WebGLCanvas = Parameters<CanvasKit['GetWebGLContext']>[0]
 type WebGLContextAttributes = Parameters<CanvasKit['GetWebGLContext']>[1]
@@ -174,12 +176,54 @@ export function prepareSurfaceRestore(
 ): void {
   record.released = false
   record.contextLost = false
-  record.pixelWidth = command.width
-  record.pixelHeight = command.height
+  record.width = command.width
+  record.height = command.height
+  record.dpr = command.dpr
   record.documentColorSpace = command.documentColorSpace
   record.wideGamutDisplay = command.wideGamutDisplay
   if (command.placeholders) record.placeholders = command.placeholders
   if (command.memory) record.memory = command.memory
+}
+
+/**
+ * Resizes `record` while storing pending dimensions across context loss and suppressing spurious
+ * `worker-error` events caused by a lost WebGL context before `webglcontextlost` is delivered.
+ */
+export function resizeWorkerSurfaceGuarded(
+  ck: CanvasKit | null,
+  allocator: WorkerSurfaceAllocator,
+  record: WorkerSurfaceRecord,
+  command: Extract<WorkerCommand, { type: 'resize-surface' }>,
+  post: (event: WorkerEvent) => void
+): boolean {
+  if (!ck || record.disposed) return false
+  const previousGl = record.allocated?.glContext ?? null
+  if (record.contextLost || isWebGLContextLost(previousGl)) {
+    record.width = command.width
+    record.height = command.height
+    record.dpr = command.dpr
+    if (command.documentColorSpace) record.documentColorSpace = command.documentColorSpace
+    if (command.wideGamutDisplay !== undefined) record.wideGamutDisplay = command.wideGamutDisplay
+    if (record.latestRender) {
+      record.latestRender = {
+        ...record.latestRender,
+        state: {
+          ...record.latestRender.state,
+          viewportWidth: command.width,
+          viewportHeight: command.height,
+          dpr: command.dpr
+        }
+      }
+    }
+    return false
+  }
+  return resizeWorkerSurface(ck, allocator, record, command, (event) => {
+    const isFailure =
+      event.type === 'worker-error' ||
+      (event.type === 'surface-presentation' && event.presentation === null)
+    if (isFailure && isWebGLContextLost(previousGl)) return
+    post(event)
+  })
 }
 
 /** Permanently disposes a surface record, detaching its context-loss listeners and GPU resources. */

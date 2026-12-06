@@ -311,19 +311,26 @@ describe('shared page-scoped canvas worker pool', () => {
       expect(pixelsB[offsetB + 2]).toBeGreaterThan(200)
       expect(pixelsB[offsetB]).toBeLessThan(60)
 
-      // An edit synced across both panes posts only ONE set-document at a monotonic revision.
-      const countBeforeEdit = spied.commands.filter(
+      // An edit synced across both panes posts only ONE incremental delta (no duplicate snapshot).
+      const snapshotsBeforeEdit = spied.commands.filter(
         (cmd) => cmd.type === 'set-document' && cmd.documentId === leaseA.documentId
+      ).length
+      const deltasBeforeEdit = spied.commands.filter(
+        (cmd) => cmd.type === 'apply-delta' && cmd.documentId === leaseA.documentId
       ).length
       editor1.createShape('RECTANGLE', 2, 2, 10, 10)
       editor1.state.sceneVersion++
       paneBState.sceneVersion = editor1.state.sceneVersion
       controllerA.sendFrame(64, 64, 1)
       controllerB.sendFrame(64, 64, 1)
-      const doc1SyncsAfterEdit = spied.commands.filter(
+      const doc1SnapshotsAfterEdit = spied.commands.filter(
         (cmd) => cmd.type === 'set-document' && cmd.documentId === leaseA.documentId
       )
-      expect(doc1SyncsAfterEdit).toHaveLength(countBeforeEdit + 1)
+      const doc1DeltasAfterEdit = spied.commands.filter(
+        (cmd) => cmd.type === 'apply-delta' && cmd.documentId === leaseA.documentId
+      )
+      expect(doc1SnapshotsAfterEdit).toHaveLength(snapshotsBeforeEdit)
+      expect(doc1DeltasAfterEdit).toHaveLength(deltasBeforeEdit + 1)
       expect(controllerA.remoteRenderer.latestSentRevision).toBe(2)
       expect(controllerB.remoteRenderer.latestSentRevision).toBe(2)
 
@@ -342,7 +349,7 @@ describe('shared page-scoped canvas worker pool', () => {
       const doc1SyncsAfterReplace = spied.commands.filter(
         (cmd) => cmd.type === 'set-document' && cmd.documentId === leaseA.documentId
       )
-      expect(doc1SyncsAfterReplace).toHaveLength(countBeforeEdit + 2)
+      expect(doc1SyncsAfterReplace).toHaveLength(snapshotsBeforeEdit + 1)
       expect(controllerB.remoteRenderer.latestSentRevision).toBe(3)
 
       // Closing Pane A releases its context immediately without disposing the shared document.

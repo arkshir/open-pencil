@@ -30,8 +30,10 @@ export interface WorkerSurfaceRecord {
     frameSequence: number
     state: WorkerRenderState
   } | null
-  pixelWidth: number
-  pixelHeight: number
+  lastAck: WorkerFrameAck | null
+  width: number
+  height: number
+  dpr: number
   documentColorSpace: ColorProfile
   wideGamutDisplay: boolean
   placeholders: WorkerPlaceholders
@@ -61,8 +63,10 @@ export function createWorkerSurfaceRecord(
     allocated: null,
     renderer: null,
     latestRender: null,
-    pixelWidth: command.width,
-    pixelHeight: command.height,
+    lastAck: null,
+    width: command.width,
+    height: command.height,
+    dpr: command.dpr,
     documentColorSpace: command.documentColorSpace,
     wideGamutDisplay: command.wideGamutDisplay,
     placeholders: command.placeholders ?? {
@@ -122,11 +126,12 @@ export function currentTimeOrigin(): number {
 }
 
 /** Whether `renderer` still has visible, background, or queued tile rasterization work. */
-export function hasPendingTileWork(renderer: SkiaRenderer): boolean {
+export function hasPendingTileWork(renderer: SkiaRenderer, interactive = false): boolean {
   return (
-    renderer.tiledScenePending ||
-    renderer.tiledSceneBackgroundPending ||
-    renderer.tiledScene.hasPendingWork()
+    !interactive &&
+    (renderer.tiledScenePending ||
+      renderer.tiledSceneBackgroundPending ||
+      renderer.tiledScene.hasPendingWork())
   )
 }
 

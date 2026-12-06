@@ -6,6 +6,7 @@ import { randomHex } from '@open-pencil/std/random'
 import type { Editor } from '#core/editor'
 import { fontManager } from '#core/text/font/manager'
 
+import { trackWorkerGraphDeltas, type WorkerGraphDeltaTracker } from './deltas'
 import { createCanvasWorkerHost, type CanvasWorkerHost, type CanvasWorkerHostOptions } from './host'
 import type { WorkerDocumentSync } from './session'
 
@@ -36,11 +37,16 @@ export interface SharedCanvasWorkerPool {
   dispose(): void
 }
 
+interface SharedDocumentSubscriber {
+  onRevisionSent: (revision: number) => void
+  onDirty?: () => void
+}
+
 interface SharedDocumentEntry {
   readonly documentId: string
   readonly host: CanvasWorkerHost
   readonly sync: WorkerDocumentSync
-  readonly subscribers: Set<(revision: number) => void>
+  readonly subscribers: Set<SharedDocumentSubscriber>
   readonly stopListeners: () => void
   refCount: number
   revision: number
@@ -145,40 +151,74 @@ export function createSharedCanvasWorkerPool(
 
   function createDocumentEntry(editor: Editor, activeHost: CanvasWorkerHost): SharedDocumentEntry {
     const documentId = `doc-${randomHex(8)}`
-    const subscribers = new Set<(revision: number) => void>()
+    const subscribers = new Set<SharedDocumentSubscriber>()
     let lastSyncedGraph: SceneGraph | null = null
-    let lastSyncedSceneVersion = -1
-    let lastSyncedPreviewVersion = -1
+    let deltaTracker: WorkerGraphDeltaTracker | null = null
 
-    const isOutOfSync = () =>
-      editor.graph !== lastSyncedGraph ||
-      editor.state.sceneVersion !== lastSyncedSceneVersion ||
-      editor.graph.positionPreviewVersion !== lastSyncedPreviewVersion
+    const isLive = () => !entry.disposed && host === activeHost
+    const broadcastRevision = (revision: number) => {
+      for (const sub of Array.from(subscribers)) sub.onRevisionSent(revision)
+    }
+    const broadcastDirty = () => {
+      for (const sub of Array.from(subscribers)) sub.onDirty?.()
+    }
 
-    const syncNow = (): number => {
-      if (entry.disposed || host !== activeHost) return entry.revision
+    const syncSnapshot = (): number => {
+      if (!isLive()) return entry.revision
+      deltaTracker?.stop()
+      deltaTracker = null
       entry.revision++
-      lastSyncedGraph = editor.graph
-      lastSyncedSceneVersion = editor.state.sceneVersion
-      lastSyncedPreviewVersion = editor.graph.positionPreviewVersion
-      activeHost.syncDocument(documentId, editor.graph, entry.revision)
-      for (const listener of Array.from(subscribers)) listener(entry.revision)
+      const graph = editor.graph
+      lastSyncedGraph = graph
+      broadcastRevision(entry.revision)
+      activeHost.syncDocument(documentId, graph, entry.revision)
+      deltaTracker = trackWorkerGraphDeltas(
+        graph,
+        ({ delta, transfer }) => {
+          if (!isLive() || editor.graph !== graph) return
+          entry.revision++
+          broadcastRevision(entry.revision)
+          activeHost.applyDocumentDelta(documentId, entry.revision, delta, transfer)
+        },
+        { onDirty: broadcastDirty }
+      )
       return entry.revision
+    }
+
+    const scheduleIfDirty = (): boolean => {
+      if (!isLive() || entry.revision === 0) return false
+      if (editor.graph !== lastSyncedGraph) return true
+      if (!deltaTracker?.hasPendingChanges()) return false
+      deltaTracker.schedule()
+      return true
     }
 
     const sync: WorkerDocumentSync = {
       get revision() {
         return entry.revision
       },
-      isOutOfSync,
       ensureSynced() {
-        if (entry.revision === 0 || isOutOfSync()) return syncNow()
+        if (entry.revision === 0 || editor.graph !== lastSyncedGraph) return syncSnapshot()
         return entry.revision
       },
-      subscribe(onRevisionSent) {
-        subscribers.add(onRevisionSent)
+      flush() {
+        if (!isLive()) return entry.revision
+        if (entry.revision === 0 || editor.graph !== lastSyncedGraph) return syncSnapshot()
+        deltaTracker?.flush()
+        return entry.revision
+      },
+      scheduleIfDirty,
+      markForgottenImage(hash) {
+        deltaTracker?.markForgottenImage(hash)
+      },
+      markRedrawNode(nodeId) {
+        deltaTracker?.markRedrawNode(nodeId)
+      },
+      subscribe(onRevisionSent, onDirty) {
+        const subscriber: SharedDocumentSubscriber = { onRevisionSent, onDirty }
+        subscribers.add(subscriber)
         return () => {
-          subscribers.delete(onRevisionSent)
+          subscribers.delete(subscriber)
         }
       }
     }
@@ -189,17 +229,20 @@ export function createSharedCanvasWorkerPool(
       block: readonly string[],
       unblock: readonly string[]
     ) => {
-      if (entry.disposed || host !== activeHost || graph !== editor.graph || entry.revision === 0) {
-        return
-      }
+      if (!isLive() || graph !== editor.graph || entry.revision === 0) return
       entry.revision++
+      broadcastRevision(entry.revision)
       activeHost.updateBlockedNodes(documentId, entry.revision, block, unblock)
-      for (const listener of Array.from(subscribers)) listener(entry.revision)
+    }
+    const onSettingsChanged = () => {
+      if (scheduleIfDirty()) broadcastDirty()
     }
     const stopGraphReplaced = editor.onEditorEvent('graph:replaced', () => {
-      if (entry.disposed || host !== activeHost || entry.revision === 0) return
-      syncNow()
+      if (isLive() && entry.revision > 0) syncSnapshot()
     })
+    const stopColorSpace = editor.onEditorEvent('document:color-space-changed', onSettingsChanged)
+    const stopKind = editor.onEditorEvent('document:kind-changed', onSettingsChanged)
+    const stopLibraries = editor.onEditorEvent('document:libraries-changed', onSettingsChanged)
     const stopNodesBlocked = fonts.onNodesBlocked((graph, ids) => forwardBlocked(graph, ids, []))
     const stopNodesUnblocked = fonts.onNodesUnblocked((graph, ids) =>
       forwardBlocked(graph, [], ids)
@@ -211,7 +254,12 @@ export function createSharedCanvasWorkerPool(
       sync,
       subscribers,
       stopListeners() {
+        deltaTracker?.stop()
+        deltaTracker = null
         stopGraphReplaced()
+        stopColorSpace()
+        stopKind()
+        stopLibraries()
         stopNodesBlocked()
         stopNodesUnblocked()
       },

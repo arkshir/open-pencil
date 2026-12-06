@@ -142,6 +142,80 @@ describe('canvas worker protocol and snapshots', () => {
     expect(hydrated.focusedSlideId).toBe('s1')
   })
 
+  test('validates apply-delta commands and rejects malformed delta payloads', () => {
+    const graph = new SceneGraph()
+    const page = graph.getPages()[0]
+    const rect = graph.createNode('RECTANGLE', page.id, { x: 10, y: 20 })
+    const variable = graph.createVariable('accent', 'COLOR', graph.createCollection('Theme').id)
+
+    const parsed = parseWorkerCommand({
+      type: 'apply-delta',
+      documentId: 'doc-1',
+      documentRevision: 2,
+      delta: {
+        nodes: [{ node: rect, changedKeys: ['x', 'y'] }],
+        previews: [{ id: rect.id, changes: { x: 32 }, editedFields: ['x'] }],
+        removed: ['deleted-1'],
+        structural: [{ nodeId: rect.id, parentId: page.id }],
+        redrawNodes: [rect.id],
+        variables: [
+          [variable.id, variable],
+          ['removed-var', null]
+        ],
+        collections: [['removed-col', null]],
+        images: [['hash-1', new Uint8Array([1, 2, 3])]],
+        removedImages: ['old-hash'],
+        forgottenImages: ['hash-1'],
+        settings: { colorSpace: 'display-p3', kind: 'design', libraries: [] },
+        positionPreviewVersion: 3
+      }
+    })
+    expect(parsed?.type).toBe('apply-delta')
+    if (parsed?.type === 'apply-delta') {
+      expect(parsed.delta.nodes).toHaveLength(1)
+      expect(parsed.delta.previews).toEqual([
+        { id: rect.id, changes: { x: 32 }, editedFields: ['x'] }
+      ])
+      expect(parsed.delta.positionPreviewVersion).toBe(3)
+    }
+
+    expect(
+      parseWorkerCommand({
+        type: 'apply-delta',
+        documentId: 'doc-1',
+        documentRevision: -1,
+        delta: {}
+      })
+    ).toBeNull()
+    expect(
+      parseWorkerCommand({
+        type: 'apply-delta',
+        documentId: 'doc-1',
+        documentRevision: 2,
+        delta: { nodes: [{ node: 'not-a-node' }] }
+      })
+    ).toBeNull()
+    expect(
+      parseWorkerCommand({
+        type: 'apply-delta',
+        documentId: 'doc-1',
+        documentRevision: 2,
+        delta: {
+          nodes: [],
+          previews: [],
+          removed: [],
+          structural: [],
+          redrawNodes: [],
+          variables: [],
+          collections: [],
+          images: [['bad', [1, 2, 3]]],
+          removedImages: [],
+          forgottenImages: []
+        }
+      })
+    ).toBeNull()
+  })
+
   test('validates sync-fonts, update-blocked-nodes, and set-document blockedNodeIds while rejecting malformed font payloads', () => {
     const syncFonts = parseWorkerCommand({
       type: 'sync-fonts',

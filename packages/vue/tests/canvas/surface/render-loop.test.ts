@@ -44,6 +44,10 @@ function createEditor() {
   const editor: TestEditor = {
     state: {
       renderVersion: 0,
+      panX: 0,
+      panY: 0,
+      zoom: 1,
+      navigation: { phase: 'idle', generation: 0, lastInputAt: 0 },
       selectedIds: new Set<string>()
     } as Editor['state'],
     onEditorEvent(event, handler) {
