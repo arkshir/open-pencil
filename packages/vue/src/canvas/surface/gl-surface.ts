@@ -1,6 +1,6 @@
 import type { CanvasKit, Surface } from '@open-pencil/canvaskit'
 import type { Editor } from '@open-pencil/core'
-import { configurePresentation, createWebGLContextParking } from '@open-pencil/core/canvas/worker'
+import { configurePresentation, createWebGLContextParking } from '@open-pencil/core/canvas'
 import { IS_BROWSER } from '@open-pencil/core/constants'
 import type { ColorProfile } from '@open-pencil/scene-graph'
 import type { Vector } from '@open-pencil/scene-graph/primitives'

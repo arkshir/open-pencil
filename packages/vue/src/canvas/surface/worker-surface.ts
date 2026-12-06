@@ -4,9 +4,11 @@ import {
   createSharedCanvasWorkerPool,
   createWorkerSceneController,
   getSharedCanvasWorkerPool,
+  placeholdersEqual,
   type CanvasWorkerFactory,
   type SharedCanvasWorkerPool,
   type SharedWorkerDocumentLease,
+  type WorkerLiveImageDelivery,
   type WorkerLiveImageFrame,
   type WorkerPlaceholders,
   type WorkerSceneController,
@@ -16,6 +18,7 @@ import type { ColorProfile } from '@open-pencil/scene-graph'
 import type { Vector } from '@open-pencil/scene-graph/primitives'
 import { toError } from '@open-pencil/std/errors'
 import { randomHex } from '@open-pencil/std/random'
+import { isDeadline } from '@open-pencil/std/timing'
 
 import { supportsWideGamutPresentation } from '#vue/canvas/surface/color-space'
 import { measureAndPinCanvas } from '#vue/canvas/surface/gl-surface'
@@ -42,31 +45,58 @@ function tileMemoryChanged(a: WorkerTileMemory, b: WorkerTileMemory): boolean {
   return a.hidden !== b.hidden || a.deviceBytes !== b.deviceBytes
 }
 
-function placeholdersChanged(a: WorkerPlaceholders, b: WorkerPlaceholders): boolean {
-  return (
-    a.stickyPlaceholder !== b.stickyPlaceholder ||
-    a.connectorLabelPlaceholder !== b.connectorLabelPlaceholder
-  )
-}
-
 function currentBaseURL(): string | undefined {
   return typeof location === 'undefined' ? undefined : location.href
 }
 
-const factoryPools = new WeakMap<CanvasWorkerFactory, SharedCanvasWorkerPool>()
+interface FactoryPoolEntry {
+  readonly pool: SharedCanvasWorkerPool
+  refCount: number
+}
 
-function resolveWorkerPool(options: UseCanvasOptions | undefined): SharedCanvasWorkerPool {
+interface WorkerPoolLease {
+  readonly pool: SharedCanvasWorkerPool
+  release(): void
+}
+
+const factoryPools = new WeakMap<CanvasWorkerFactory, FactoryPoolEntry>()
+
+function acquireWorkerPool(options: UseCanvasOptions | undefined): WorkerPoolLease {
   const factory = options?.workerFactory
-  if (!factory) return getSharedCanvasWorkerPool(currentBaseURL())
-  let pool = factoryPools.get(factory)
-  if (!pool) {
-    pool = createSharedCanvasWorkerPool({
-      workerFactory: factory,
-      baseURL: currentBaseURL()
-    })
-    factoryPools.set(factory, pool)
+  if (!factory) {
+    return {
+      pool: getSharedCanvasWorkerPool(currentBaseURL()),
+      release: () => undefined
+    }
   }
-  return pool
+  let entry = factoryPools.get(factory)
+  if (!entry) {
+    entry = {
+      pool: createSharedCanvasWorkerPool({
+        workerFactory: factory,
+        baseURL: currentBaseURL()
+      }),
+      refCount: 0
+    }
+    factoryPools.set(factory, entry)
+  }
+  entry.refCount++
+  const bound = entry
+  let released = false
+  return {
+    pool: bound.pool,
+    release() {
+      if (released) return
+      released = true
+      bound.refCount--
+      if (bound.refCount > 0) return
+      // A failed pool already disposed its host/worker and font replication; retain the entry in
+      // the WeakMap solely while its retry backoff cooldown is active so sibling mounts honor it.
+      if (bound.pool.isFailed()) return
+      if (factoryPools.get(factory) === bound) factoryPools.delete(factory)
+      bound.pool.dispose()
+    }
+  }
 }
 
 /** Manages one worker-backed `OffscreenCanvas` surface beside the main-thread fallback. */
@@ -93,10 +123,11 @@ export function createWorkerCanvasSurface({
   isWideGamutDisplay?: () => boolean
   ensureLocalRenderer?: boolean
 }) {
-  let pool: SharedCanvasWorkerPool | null = null
+  let poolLease: WorkerPoolLease | null = null
   let lease: SharedWorkerDocumentLease | null = null
   let controller: WorkerSceneController | null = null
   let stopPoolFailure: (() => void) | null = null
+  const restoreListeners = new Set<() => void>()
   let currentCanvas: HTMLCanvasElement | null = null
   let presentation: ColorProfile | null = null
   let transferred = false
@@ -114,6 +145,10 @@ export function createWorkerCanvasSurface({
   let lastHeight = 1
   let lastDpr = 1
 
+  function notifyRestored() {
+    for (const listener of Array.from(restoreListeners)) listener()
+  }
+
   function teardown() {
     active = false
     pendingResize = false
@@ -124,13 +159,15 @@ export function createWorkerCanvasSurface({
     controller = null
     lease?.release()
     lease = null
-    pool = null
+    poolLease?.release()
+    poolLease = null
   }
 
   function triggerRecovery(
     canvas: HTMLCanvasElement | null,
     error: unknown,
-    fromStart: boolean
+    fromStart: boolean,
+    failPool: boolean
   ): 'recovering' | 'failed' {
     if (recoveryNotified) return awaitingRemount ? 'recovering' : 'failed'
     recoveryNotified = true
@@ -143,9 +180,13 @@ export function createWorkerCanvasSurface({
       canvas.dataset.surfaceError = 'webgl'
     }
     reportPresentation(null)
-    const activePool = pool
+    const activeLease = poolLease
+    poolLease = null
     teardown()
-    activePool?.fail(toError(error))
+    // Fail the shared pool before releasing this surface's lease so sibling panes are notified
+    // and custom-factory backoff entries stay intact during cooldown.
+    if (failPool) activeLease?.pool.fail(toError(error))
+    activeLease?.release()
     if (options?.onWorkerRecovery) {
       awaitingRemount = true
       if (options.onWorkerRecovery(error) !== false) return 'recovering'
@@ -163,19 +204,21 @@ export function createWorkerCanvasSurface({
     const latestMemory = getTileMemory()
     if (tileMemoryChanged(sentMemory, latestMemory)) target.setTileMemory(latestMemory)
     const latestPlaceholders = getPlaceholders()
-    if (placeholdersChanged(sentPlaceholders, latestPlaceholders)) {
+    if (!placeholdersEqual(sentPlaceholders, latestPlaceholders)) {
       target.setPlaceholders(latestPlaceholders)
     }
   }
 
   async function probePool(
     canvas: HTMLCanvasElement
-  ): Promise<SharedCanvasWorkerPool | 'fallback' | 'aborted'> {
+  ): Promise<WorkerPoolLease | 'fallback' | 'aborted'> {
     if (forceMainThread || !shouldUseCanvasWorker(options) || !canTransferCanvas(canvas)) {
       return 'fallback'
     }
-    const candidatePool = resolveWorkerPool(options)
+    const candidateLease = acquireWorkerPool(options)
+    const candidatePool = candidateLease.pool
     if (candidatePool.isFailed()) {
+      candidateLease.release()
       forceMainThread = true
       return 'fallback'
     }
@@ -183,16 +226,24 @@ export function createWorkerCanvasSurface({
     try {
       await candidatePool.bootstrap()
     } catch {
+      candidateLease.release()
       return isDestroyed() ? 'aborted' : 'fallback'
     }
-    if (isDestroyed()) return 'aborted'
+    if (isDestroyed()) {
+      candidateLease.release()
+      return 'aborted'
+    }
     await nextFrame()
-    if (isDestroyed()) return 'aborted'
+    if (isDestroyed()) {
+      candidateLease.release()
+      return 'aborted'
+    }
     if (candidatePool.isFailed()) {
+      candidateLease.release()
       forceMainThread = true
       return 'fallback'
     }
-    return candidatePool
+    return candidateLease
   }
 
   function reportPresentation(next: ColorProfile | null) {
@@ -243,7 +294,8 @@ export function createWorkerCanvasSurface({
   async function start(canvas: HTMLCanvasElement): Promise<WorkerSurfaceStartOutcome> {
     const probed = await probePool(canvas)
     if (probed === 'fallback' || probed === 'aborted') return probed
-    const candidatePool = probed
+    const candidateLease = probed
+    const candidatePool = candidateLease.pool
 
     const measured = measureAndPinCanvas(canvas, editor, options?.onViewportResize)
     placeOrigin(measured.origin)
@@ -255,6 +307,7 @@ export function createWorkerCanvasSurface({
     try {
       offscreen = canvas.transferControlToOffscreen()
     } catch {
+      candidateLease.release()
       return 'fallback'
     }
 
@@ -262,7 +315,7 @@ export function createWorkerCanvasSurface({
     transferred = true
     recoveryNotified = false
     canvas.dataset.renderThread = 'worker'
-    pool = candidatePool
+    poolLease = candidateLease
 
     const nextLease = candidatePool.acquireDocument(editor)
     lease = nextLease
@@ -275,6 +328,7 @@ export function createWorkerCanvasSurface({
       documentSync: nextLease.sync,
       surfaceId: `surface-${randomHex(8)}`,
       getRenderState: options?.getRenderState,
+      getOverlayRenderer: options?.getOverlayRenderer,
       shouldShowRulers,
       tracksSceneSettlement: options?.layer !== 'overlays',
       connectorLabelPlaceholder: placeholders.connectorLabelPlaceholder,
@@ -290,18 +344,22 @@ export function createWorkerCanvasSurface({
       onPresentation(nextPresentation) {
         reportPresentation(nextPresentation)
       },
+      onRestored() {
+        if (!isDestroyed() && active && !released) notifyRestored()
+      },
       onLiveImageFallback() {
         bitmapUnsupported = true
       },
       onError(error) {
         if (isDestroyed() || !active) return
-        triggerRecovery(currentCanvas, error, false)
+        // Surface-scoped worker-error affects only this canvas; keep healthy sibling panes alive.
+        triggerRecovery(currentCanvas, error, false, false)
       }
     })
     controller = nextController
     stopPoolFailure = candidatePool.onFailure((error) => {
       if (isDestroyed() || attaching || restoring || (!active && !transferred)) return
-      triggerRecovery(currentCanvas, error, false)
+      triggerRecovery(currentCanvas, error, false, false)
     })
 
     nextController.syncInitialDocument()
@@ -335,12 +393,16 @@ export function createWorkerCanvasSurface({
       )
       return 'started'
     } catch (error) {
+      const unresponsive = isDeadline(error)
       if (isDestroyed()) {
+        const activeLease = poolLease
+        poolLease = null
         teardown()
-        candidatePool.fail(toError(error))
+        if (unresponsive) candidatePool.fail(toError(error))
+        activeLease?.release()
         return 'aborted'
       }
-      if (triggerRecovery(canvas, error, true) === 'recovering') return 'recovering'
+      if (triggerRecovery(canvas, error, true, unresponsive) === 'recovering') return 'recovering'
       throw error
     } finally {
       attaching = false
@@ -432,9 +494,10 @@ export function createWorkerCanvasSurface({
       reportPresentation(result.presentation)
       canvas.dataset.ready = '1'
       flushDriftAfterMount(canvas, restoreColorSpace, restoreWideGamut)
+      notifyRestored()
       return true
     } catch (error) {
-      if (!isDestroyed()) triggerRecovery(canvas, error, false)
+      if (!isDestroyed()) triggerRecovery(canvas, error, false, isDeadline(error))
       return false
     } finally {
       restoring = false
@@ -448,10 +511,14 @@ export function createWorkerCanvasSurface({
     markBitmapUnsupported() {
       bitmapUnsupported = true
     },
-    setLiveImage(hash: string, frame: WorkerLiveImageFrame | null, nodeIds: Iterable<string>) {
+    setLiveImage(
+      hash: string,
+      frame: WorkerLiveImageFrame | null,
+      nodeIds: Iterable<string>
+    ): WorkerLiveImageDelivery {
       if (!controller || !isLive()) {
         if (frame?.kind === 'bitmap') frame.bitmap.close()
-        return false
+        return 'skipped'
       }
       return controller.setLiveImage(hash, frame, nodeIds)
     }
@@ -466,13 +533,22 @@ export function createWorkerCanvasSurface({
     setPlaceholders,
     release,
     restore,
-    destroy: teardown,
+    destroy: () => {
+      restoreListeners.clear()
+      teardown()
+    },
     isActive: () => active,
     isTransferred: () => transferred,
     isAwaitingRemount: () => awaitingRemount,
     consumeRemount: () => {
       awaitingRemount = false
       recoveryNotified = false
+    },
+    onRestored: (listener: () => void) => {
+      restoreListeners.add(listener)
+      return () => {
+        restoreListeners.delete(listener)
+      }
     },
     getPresentation: () => presentation,
     getLiveImageSink: () => (controller && isLive() ? liveImageSink : null)

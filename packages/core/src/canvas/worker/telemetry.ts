@@ -40,16 +40,18 @@ function extractTileTelemetry(traces: readonly NavigationTraceEvent[]): WorkerTi
   }
   const mandatoryCompleted = nonNegativeInt(schedulerDetail?.mandatoryCompleted)
   const interruptibleCompleted = nonNegativeInt(schedulerDetail?.interruptibleCompleted)
+  const deferredJobs = nonNegativeInt(schedulerDetail?.deferredJobs)
   const deadlineOverrunMs = nonNegativeFinite(schedulerDetail?.deadlineOverrunMs)
   return {
-    jobsSubmitted: mandatoryCompleted + interruptibleCompleted,
+    // Each executed TileScheduler job ends as mandatoryCompleted, interruptibleCompleted, or deferredJobs.
+    jobsSubmitted: mandatoryCompleted + interruptibleCompleted + deferredJobs,
     mandatoryCompleted,
     interruptibleCompleted,
     overBudgetJobs: nonNegativeInt(schedulerDetail?.overBudgetJobs),
     deadlineOverruns: deadlineOverrunMs > 0 ? 1 : 0,
     deadlineOverrunMs,
     cancelledJobs: nonNegativeInt(schedulerDetail?.cancelledJobs),
-    deferredJobs: nonNegativeInt(schedulerDetail?.deferredJobs),
+    deferredJobs,
     remaining: nonNegativeInt(schedulerDetail?.remaining),
     maximumJobRenderMs: nonNegativeFinite(schedulerDetail?.maximumJobRenderMs),
     tileCacheEntries: nonNegativeInt(schedulerDetail?.tileCacheEntries),
@@ -176,11 +178,19 @@ export function toRemoteSceneMetrics(telemetry: WorkerFrameTelemetry): RemoteSce
   }
 }
 
-/** Pushes remote scene metrics onto every local `SkiaRenderer` registered on `renderers`. */
+/**
+ * Pushes remote scene metrics onto the matching pane's local overlay renderer when `target` is
+ * provided (`target !== undefined`), or onto every local `SkiaRenderer` registered on `renderers`.
+ */
 export function syncRemoteSceneProfilerMetrics(
   renderers: readonly CanvasRenderer[],
-  metrics: RemoteSceneMetrics | null
+  metrics: RemoteSceneMetrics | null,
+  target?: CanvasRenderer | null
 ): void {
+  if (target !== undefined) {
+    if (target && isLocalCanvasRenderer(target)) target.profiler.setRemoteSceneMetrics(metrics)
+    return
+  }
   for (const renderer of renderers) {
     if (isLocalCanvasRenderer(renderer)) {
       renderer.profiler.setRemoteSceneMetrics(metrics)

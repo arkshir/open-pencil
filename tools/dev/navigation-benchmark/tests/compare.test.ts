@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-import { compareNavigationMetrics } from '../src/compare'
+import { compareNavigationMetrics, readAdjacentRenderThread } from '../src/compare'
 import type { NavigationMetrics } from '../src/types'
 
 function metrics(displayP95: number, crispMs: number): NavigationMetrics {
@@ -42,5 +45,47 @@ describe('navigation benchmark comparison', () => {
       ratio: 1.5
     })
     expect(comparison.finalInputToCrispMs.ratio).toBe(1.5)
+    expect(comparison.baselineRenderThread).toBeNull()
+    expect(comparison.candidateRenderThread).toBeNull()
+    expect(comparison.renderThreadMismatch).toBe(false)
+  })
+
+  test('records renderThread metadata from adjacent environment.json and flags mixed-mode comparisons', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nav-bench-compare-'))
+    try {
+      const baseDir = join(dir, 'base')
+      const candDir = join(dir, 'cand')
+      const missingDir = join(dir, 'missing')
+      await Promise.all([
+        Bun.write(join(baseDir, 'metrics.json'), JSON.stringify(metrics(10, 40))),
+        Bun.write(join(baseDir, 'environment.json'), JSON.stringify({ renderThread: 'main' })),
+        Bun.write(join(candDir, 'metrics.json'), JSON.stringify(metrics(8, 30))),
+        Bun.write(join(candDir, 'environment.json'), JSON.stringify({ renderThread: 'worker' })),
+        Bun.write(join(missingDir, 'metrics.json'), JSON.stringify(metrics(9, 35)))
+      ])
+
+      const baselineRenderThread = await readAdjacentRenderThread(join(baseDir, 'metrics.json'))
+      const candidateRenderThread = await readAdjacentRenderThread(join(candDir, 'metrics.json'))
+      const missingRenderThread = await readAdjacentRenderThread(join(missingDir, 'metrics.json'))
+      expect(baselineRenderThread).toBe('main')
+      expect(candidateRenderThread).toBe('worker')
+      expect(missingRenderThread).toBeNull()
+
+      const mixed = compareNavigationMetrics(metrics(10, 40), metrics(8, 30), {
+        baselineRenderThread,
+        candidateRenderThread
+      })
+      expect(mixed.baselineRenderThread).toBe('main')
+      expect(mixed.candidateRenderThread).toBe('worker')
+      expect(mixed.renderThreadMismatch).toBe(true)
+
+      const matched = compareNavigationMetrics(metrics(10, 40), metrics(8, 30), {
+        baselineRenderThread: 'worker',
+        candidateRenderThread: 'worker'
+      })
+      expect(matched.renderThreadMismatch).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

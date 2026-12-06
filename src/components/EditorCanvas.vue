@@ -9,7 +9,7 @@ import IconLucidePanelRight from '~icons/lucide/panel-right'
 import IconLucidePanelTop from '~icons/lucide/panel-top'
 
 import { resolveEditorProfile } from '@open-pencil/core'
-import type { PlacedStatusLabel } from '@open-pencil/core/canvas'
+import type { PlacedStatusLabel, SkiaRenderer } from '@open-pencil/core/canvas'
 import {
   AUTO_LAYOUT_PADDING_EDITOR_OFFSET_X,
   AUTO_LAYOUT_PADDING_EDITOR_OFFSET_Y,
@@ -110,6 +110,7 @@ const drawnView = shallowRef<ViewportTransform | null>(null)
 const overlayView = computed(() => drawnView.value ?? paneView.value)
 let overlayHeldAtDrawn = false
 let renderOverlays = (): void => undefined
+let paneOverlayRenderer = (): SkiaRenderer | null => null
 let activeDragType = (): string | null => null
 
 watch(
@@ -171,6 +172,7 @@ useCanvas(sceneCanvasRef, store, {
   shouldSuspendRender,
   showRulers: false,
   getRenderState,
+  getOverlayRenderer: () => paneOverlayRenderer(),
   onViewportResize,
   onViewportMove,
   onPresentation: (colorSpace) => {
@@ -203,6 +205,7 @@ const {
   onViewportResize
 })
 renderOverlays = scheduleOverlayRender
+paneOverlayRenderer = getOverlayRenderer
 const { selectAtContextPoint, contextTarget } = createCanvasContextSelection(
   canvasRef,
   store,

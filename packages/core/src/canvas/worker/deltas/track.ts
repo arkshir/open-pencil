@@ -175,10 +175,6 @@ export function trackWorkerGraphDeltas(
     previewKeys.delete(id)
   }
 
-  function clearUnexplained(id: string | null | undefined): void {
-    if (id) unexplainedDirect.delete(id)
-  }
-
   function hasPendingNodeOrRecordState(): boolean {
     return (
       touchedNodes.size > 0 ||
@@ -320,15 +316,12 @@ export function trackWorkerGraphDeltas(
       createdNodes.add(node.id)
       touchedNodes.add(node.id)
       if (node.parentId) touchedNodes.add(node.parentId)
-      clearUnexplained(node.id)
-      clearUnexplained(node.parentId)
       recordStructure(node.id, node.parentId)
       markDirtyAndSchedule()
     },
     updated(id, changes) {
       promotePreviewToCommitted(id)
       touchedNodes.add(id)
-      clearUnexplained(id)
       addKeys(committedKeys, id, Object.keys(changes))
       markDirtyAndSchedule()
     },
@@ -342,8 +335,6 @@ export function trackWorkerGraphDeltas(
       deletedNodes.add(id)
       previewKeys.delete(id)
       if (parentId) touchedNodes.add(parentId)
-      clearUnexplained(id)
-      clearUnexplained(parentId)
       recordStructure(id, parentId)
       markDirtyAndSchedule()
     },
@@ -351,9 +342,6 @@ export function trackWorkerGraphDeltas(
       touchedNodes.add(nodeId)
       if (oldParentId) touchedNodes.add(oldParentId)
       touchedNodes.add(newParentId)
-      clearUnexplained(nodeId)
-      clearUnexplained(oldParentId)
-      clearUnexplained(newParentId)
       recordStructure(nodeId, newParentId)
       recordStructure(nodeId, oldParentId)
       markDirtyAndSchedule()
@@ -362,9 +350,6 @@ export function trackWorkerGraphDeltas(
       touchedNodes.add(nodeId)
       touchedNodes.add(parentId)
       if (previousParentId) touchedNodes.add(previousParentId)
-      clearUnexplained(nodeId)
-      clearUnexplained(parentId)
-      clearUnexplained(previousParentId)
       recordStructure(nodeId, parentId)
       if (previousParentId && previousParentId !== parentId) {
         recordStructure(nodeId, previousParentId)

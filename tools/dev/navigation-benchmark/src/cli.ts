@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { chromium } from '@playwright/test'
 
 import { startChromiumTrace } from './chromium-trace'
-import { compareNavigationMetrics, readMetrics } from './compare'
+import { compareNavigationMetrics, readAdjacentRenderThread, readMetrics } from './compare'
 import { readActiveRenderThread } from './environment'
 import { computeNavigationMetrics } from './metrics'
 import { readRecording } from './recording'
@@ -21,9 +21,23 @@ function argument(name: string, fallback?: string): string {
 
 const command = process.argv[2]
 if (command === 'compare') {
-  const baseline = await readMetrics(argument('--baseline'))
-  const candidate = await readMetrics(argument('--candidate'))
-  const comparison = compareNavigationMetrics(baseline, candidate)
+  const baselinePath = argument('--baseline')
+  const candidatePath = argument('--candidate')
+  const [baseline, candidate, baselineRenderThread, candidateRenderThread] = await Promise.all([
+    readMetrics(baselinePath),
+    readMetrics(candidatePath),
+    readAdjacentRenderThread(baselinePath),
+    readAdjacentRenderThread(candidatePath)
+  ])
+  const comparison = compareNavigationMetrics(baseline, candidate, {
+    baselineRenderThread,
+    candidateRenderThread
+  })
+  if (comparison.renderThreadMismatch) {
+    console.warn(
+      `Warning: renderThread mismatch between baseline (${baselineRenderThread}) and candidate (${candidateRenderThread}).`
+    )
+  }
   const comparisonOutput = process.argv.includes('--output') ? argument('--output') : null
   if (comparisonOutput) await writeFile(comparisonOutput, JSON.stringify(comparison, null, 2))
   console.log(JSON.stringify(comparison, null, 2))
@@ -49,7 +63,6 @@ const replayAfterMutation = process.argv.includes('--replay-after-mutation')
 const traceEnabled = !process.argv.includes('--no-trace')
 const cpuProfile = process.argv.includes('--cpu-profile')
 const softwareGpu = process.argv.includes('--software-gpu')
-const channel = process.argv.includes('--channel') ? argument('--channel') : undefined
 const output = resolve(argument('--output', 'artifacts/navigation-benchmark'))
 if (mode !== 'cdp' && mode !== 'dom') throw new Error(`Unsupported replay mode: ${mode}`)
 if (!NAVIGATION_SCENARIOS.includes(scenario)) {
@@ -76,7 +89,6 @@ function hardwareGpuArgs(): string[] {
 
 const browser = await chromium.launch({
   headless: true,
-  ...(channel ? { channel } : {}),
   args: softwareGpu ? ['--enable-unsafe-swiftshader'] : hardwareGpuArgs()
 })
 const context = await browser.newContext({

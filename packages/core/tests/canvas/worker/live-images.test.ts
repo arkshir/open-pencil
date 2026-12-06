@@ -310,7 +310,7 @@ describe('canvas worker live shader image streaming', () => {
         { kind: 'rgba', width: 4, height: 4, pixels: magenta, alphaType: 'unpremul' },
         [nodeId]
       )
-    ).toBe(true)
+    ).toBe('sent')
     // Caller buffer stays attached!
     expect(magenta.byteLength).toBe(64)
     await waitFor(() => acks > beforeMagenta, 'magenta live frame')
@@ -443,7 +443,7 @@ describe('canvas worker live shader image streaming', () => {
       controller.setLiveImage('shader-1', { kind: 'bitmap', bitmap: asDouble<ImageBitmap>(bmp1) }, [
         nodeId
       ])
-    ).toBe(true)
+    ).toBe('sent')
     await waitFor(() => bmp1.closed === 1, 'bmp1 closed in worker')
     expect(pair.transferred.some((list) => list.includes(asDouble<Transferable>(bmp1)))).toBe(true)
     expect(textureCreated).toBe(1)
@@ -485,7 +485,7 @@ describe('canvas worker live shader image streaming', () => {
     await waitFor(() => fallbacks.includes('shader-1'), 'live-image-fallback received')
     expect(bmpFail.closed).toBe(1)
 
-    // When postMessage throws during transfer (e.g. DataCloneError), host closes bitmap and returns false.
+    // When postMessage throws during transfer (e.g. DataCloneError), host closes bitmap and reports transfer-failed.
     const origPost = pair.hostEndpoint.postMessage
     pair.hostEndpoint.postMessage = () => {
       throw new DOMException('Cannot transfer WebGPU ImageBitmap', 'DataCloneError')
@@ -497,9 +497,21 @@ describe('canvas worker live shader image streaming', () => {
         { kind: 'bitmap', bitmap: asDouble<ImageBitmap>(bmpThrow) },
         [nodeId]
       )
-    ).toBe(false)
+    ).toBe('transfer-failed')
     expect(bmpThrow.closed).toBe(1)
     pair.hostEndpoint.postMessage = origPost
+
+    // When the surface is transiently released, setLiveImage closes the bitmap and reports skipped.
+    controller.release()
+    const bmpReleased = new FakeImageBitmap(8, 8)
+    expect(
+      controller.setLiveImage(
+        'shader-1',
+        { kind: 'bitmap', bitmap: asDouble<ImageBitmap>(bmpReleased) },
+        [nodeId]
+      )
+    ).toBe('skipped')
+    expect(bmpReleased.closed).toBe(1)
 
     // Teardown releases any remaining live texture cleanly.
     controller.dispose()

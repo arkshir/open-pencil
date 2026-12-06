@@ -193,10 +193,10 @@ describe('useShaderPlayback worker frame forwarding and cleanup', () => {
         setLiveImage(imageHash, frame, nodeIds) {
           if (frame?.kind === 'bitmap' && !acceptBitmap) {
             frame.bitmap.close()
-            return false
+            return 'transfer-failed'
           }
           calls.push({ hash: imageHash, frame, nodeIds: [...nodeIds] })
-          return true
+          return 'sent'
         }
       }
 
@@ -325,7 +325,7 @@ describe('useShaderPlayback worker frame forwarding and cleanup', () => {
         },
         setLiveImage(imageHash, frame, nodeIds) {
           calls.push({ hash: imageHash, frame, nodeIds: [...nodeIds] })
-          return true
+          return 'sent'
         }
       }
       env.setCreateImageBitmap(() => Promise.reject(new Error('WebGPU copy rejected')))
@@ -364,6 +364,81 @@ describe('useShaderPlayback worker frame forwarding and cleanup', () => {
 
         scope.stop()
         expect(calls.at(-1)).toEqual({ hash, frame: null, nodeIds: [nodeId] })
+      } finally {
+        scope.stop()
+        editor.dispose()
+      }
+    })
+  })
+
+  test('does not downgrade bitmap support on transient skipped delivery and re-pushes immediately after resetLiveFrames', async () => {
+    await withShaderDOM(async (env) => {
+      const { editor, hash } = createEditorWithShader()
+      const calls: Array<{ hash: string; kind: string | null }> = []
+      let supportsBitmap = true
+      let transientlyInactive = true
+      const sink: WorkerLiveImageSink = {
+        get supportsBitmap() {
+          return supportsBitmap
+        },
+        markBitmapUnsupported() {
+          supportsBitmap = false
+        },
+        setLiveImage(imageHash, frame) {
+          if (transientlyInactive && frame) {
+            if (frame.kind === 'bitmap') frame.bitmap.close()
+            return 'skipped'
+          }
+          calls.push({ hash: imageHash, kind: frame?.kind ?? null })
+          return 'sent'
+        }
+      }
+
+      let playback: ReturnType<typeof useShaderPlayback> | undefined
+      const scope = effectScope()
+      scope.run(() => {
+        playback = useShaderPlayback({
+          editor,
+          getRenderer: () => null,
+          getWorkerSink: () => sink,
+          getView: () => editor.state,
+          getViewport: () => ({ width: 200, height: 200 }),
+          onPage: () => true,
+          markDirty: noop,
+          loadShaders: async () => ({
+            createRendererFromJSON: () =>
+              asDouble<ReturnType<typeof createRendererFromJSON>>({
+                initialize: async () => undefined,
+                renderFrame: async () => undefined,
+                dispose: noop
+              })
+          })
+        })
+      })
+
+      try {
+        editor.startPlay()
+        await nextTick()
+        await sleep(5)
+
+        // Skipped delivery must keep supportsBitmap true instead of downgrading to RGBA.
+        await env.flushRaf(100)
+        expect(supportsBitmap).toBe(true)
+        expect(calls).toHaveLength(0)
+
+        // Once active again, bitmap delivery succeeds.
+        transientlyInactive = false
+        await env.flushRaf(200)
+        expect(supportsBitmap).toBe(true)
+        expect(calls).toEqual([{ hash, kind: 'bitmap' }])
+
+        // Within COPY_FRAME_MS, normal rAF tick is throttled; resetLiveFrames() forces immediate re-push.
+        await env.flushRaf(205)
+        expect(calls).toHaveLength(1)
+        playback?.resetLiveFrames()
+        await env.flushRaf(206)
+        expect(calls).toHaveLength(2)
+        expect(calls.at(-1)).toEqual({ hash, kind: 'bitmap' })
       } finally {
         scope.stop()
         editor.dispose()

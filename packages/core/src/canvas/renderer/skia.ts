@@ -207,6 +207,8 @@ export class SkiaRenderer {
   onFontResolutionSettled:
     | ((snapshot: FontResolutionSnapshot, nodeIds: readonly string[]) => void)
     | undefined
+  /** Invoked when platform emoji 2D rasterization is unavailable and Noto Color Emoji is missing. */
+  onEmojiFontNeeded: (() => void) | undefined
   readonly chromeFonts = createChromeFonts()
   /** Which text waits for fonts, and what each layer's fonts answered for this generation. */
   readonly textFonts = createTextFontState()

@@ -49,6 +49,7 @@ function savedGlyphLocalBounds(glyph: DerivedTextGlyph): VisualBounds | null {
       maxY: -outline.y * glyph.fontSize
     }
   }
+  // Worker rendering measures text ink via `withTextInkMeasurer`; saved emoji glyphs with an empty outline blob still draw a 1 em square.
   return glyph.emojiCodePoints && glyph.fontSize > 0 ? emojiSquare(glyph.fontSize) : null
 }
 

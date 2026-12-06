@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 
 import * as v from 'valibot'
 
+import type { BenchmarkRenderThread } from './environment'
 import type { NavigationMetrics } from './types'
 
 const distributionSchema = v.object({
@@ -47,6 +49,24 @@ const metricsSchema: v.GenericSchema<unknown, NavigationMetrics> = v.object({
   renderGaps: thresholdsSchema
 })
 
+const environmentRenderThreadSchema = v.object({
+  renderThread: v.optional(v.picklist(['worker', 'main']))
+})
+
+/** Read `renderThread` from the `environment.json` adjacent to a `metrics.json` file, if present. */
+export async function readAdjacentRenderThread(
+  metricsPath: string
+): Promise<BenchmarkRenderThread | null> {
+  let raw: string
+  try {
+    raw = await readFile(resolve(dirname(metricsPath), 'environment.json'), 'utf8')
+  } catch {
+    return null
+  }
+  const parsed = v.safeParse(v.pipe(v.string(), v.parseJson(), environmentRenderThreadSchema), raw)
+  return parsed.success ? (parsed.output.renderThread ?? null) : null
+}
+
 /** Read metrics a previous `run` wrote. */
 export async function readMetrics(path: string): Promise<NavigationMetrics> {
   return v.parse(v.pipe(v.string(), v.parseJson(), metricsSchema), await readFile(path, 'utf8'))
@@ -59,7 +79,15 @@ export interface MetricComparison {
   ratio: number | null
 }
 
+export interface NavigationComparisonOptions {
+  baselineRenderThread?: BenchmarkRenderThread | null
+  candidateRenderThread?: BenchmarkRenderThread | null
+}
+
 export interface NavigationComparison {
+  baselineRenderThread: BenchmarkRenderThread | null
+  candidateRenderThread: BenchmarkRenderThread | null
+  renderThreadMismatch: boolean
   displayFrameP95Ms: MetricComparison
   displayFrameP99Ms: MetricComparison
   renderP95Ms: MetricComparison
@@ -81,9 +109,19 @@ function compare(baseline: number | null, candidate: number | null): MetricCompa
 
 export function compareNavigationMetrics(
   baseline: NavigationMetrics,
-  candidate: NavigationMetrics
+  candidate: NavigationMetrics,
+  options?: NavigationComparisonOptions
 ): NavigationComparison {
+  const baselineRenderThread = options?.baselineRenderThread ?? null
+  const candidateRenderThread = options?.candidateRenderThread ?? null
+  const renderThreadMismatch =
+    baselineRenderThread !== null &&
+    candidateRenderThread !== null &&
+    baselineRenderThread !== candidateRenderThread
   return {
+    baselineRenderThread,
+    candidateRenderThread,
+    renderThreadMismatch,
     displayFrameP95Ms: compare(
       baseline.displayFrameIntervalsMs.p95,
       candidate.displayFrameIntervalsMs.p95

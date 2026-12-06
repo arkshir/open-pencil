@@ -55,6 +55,7 @@ function emojiImage(r: SkiaRenderer, text: string): Image | null {
     }
     if (image) return image
   }
+  r.onEmojiFontNeeded?.()
   return notoEmojiImage(r, text)
 }
 

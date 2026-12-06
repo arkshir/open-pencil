@@ -2,7 +2,7 @@ import {
   hasFloatDrawingBuffer,
   isHardwareRenderer,
   type ColorManagedContext
-} from '@open-pencil/core/canvas/worker'
+} from '@open-pencil/core/canvas'
 import { IS_BROWSER } from '@open-pencil/core/constants'
 
 const UNMASKED_RENDERER_WEBGL = 0x9246

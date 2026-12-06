@@ -1,8 +1,11 @@
 import type { CanvasKit, Surface } from '@open-pencil/canvaskit'
 import type { ColorProfile } from '@open-pencil/scene-graph'
 
-import { createWebGLContextParking, type WebGLContextParking } from './context-lifecycle'
-import { configurePresentation } from './presentation'
+import {
+  configurePresentation,
+  createWebGLContextParking,
+  type WebGLContextParking
+} from '#core/canvas/webgl'
 
 type GrContext = NonNullable<ReturnType<CanvasKit['MakeGrContext']>>
 type WebGLHandle = ReturnType<CanvasKit['GetWebGLContext']>
@@ -122,47 +125,48 @@ export function createWebGL2WorkerSurfaceAllocator(
       const handle = ck.GetWebGLContext(canvas, { majorVersion: 2 })
       if (!handle) return null
 
-      const glContext = canvas.getContext('webgl2')
-      if (!glContext) {
-        parking.release(ck, handle, null)
-        return null
-      }
+      let glContext: WebGL2RenderingContext | null = null
+      let grContext: GrContext | null = null
+      let surface: Surface | null = null
+      let handedOff = false
+      try {
+        glContext = canvas.getContext('webgl2')
+        if (!glContext) return null
 
-      const presentation = configurePresentation(glContext, {
-        documentColorSpace: request.documentColorSpace,
-        wideGamutDisplay: request.wideGamutDisplay,
-        width,
-        height
-      })
-      if (!presentation) {
-        parking.release(ck, handle, glContext)
-        return null
-      }
+        const presentation = configurePresentation(glContext, {
+          documentColorSpace: request.documentColorSpace,
+          wideGamutDisplay: request.wideGamutDisplay,
+          width,
+          height
+        })
+        if (!presentation) return null
 
-      const grContext = ck.MakeGrContext(handle)
-      if (!grContext) {
-        parking.release(ck, handle, glContext)
-        return null
-      }
+        grContext = ck.MakeGrContext(handle)
+        if (!grContext) return null
 
-      const surface = ck.MakeOnScreenGLSurface(
-        grContext,
-        width,
-        height,
-        surfaceColorSpace(ck, presentation)
-      )
-      if (!surface) {
-        grContext.delete()
-        parking.release(ck, handle, glContext)
-        return null
-      }
+        surface = ck.MakeOnScreenGLSurface(
+          grContext,
+          width,
+          height,
+          surfaceColorSpace(ck, presentation)
+        )
+        if (!surface) return null
 
-      return wrap(
-        surface,
-        { ck, grContext, handle, glContext, parking, released: false },
-        presentation,
-        false
-      )
+        const allocated = wrap(
+          surface,
+          { ck, grContext, handle, glContext, parking, released: false },
+          presentation,
+          false
+        )
+        handedOff = true
+        return allocated
+      } finally {
+        if (!handedOff) {
+          surface?.dispose()
+          grContext?.delete()
+          parking.release(ck, handle, glContext)
+        }
+      }
     },
 
     resize(ck, current, request) {

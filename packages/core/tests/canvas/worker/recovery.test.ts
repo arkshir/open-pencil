@@ -7,7 +7,7 @@ import {
 
 import { SceneGraph } from '@open-pencil/scene-graph'
 import { colorToFill } from '@open-pencil/scene-graph/color'
-import { sleep } from '@open-pencil/std/timing'
+import { SECOND_MS, sleep } from '@open-pencil/std/timing'
 
 import {
   createCanvasWorkerHost,
@@ -209,6 +209,61 @@ describe('worker tile memory policy and crash termination', () => {
       expect(errors).toHaveLength(1)
     } finally {
       host.dispose()
+    }
+  })
+
+  test('applies bounded exponential retry backoff after shared pool failure before allowing new worker mounts', async () => {
+    let clockMs = 1_000
+    let spawns = 0
+    const runtimes: Array<{ dispose(): void }> = []
+    const pool = createSharedCanvasWorkerPool({
+      now: () => clockMs,
+      backoff: { baseMs: SECOND_MS, capMs: 2 * SECOND_MS, jitter: false },
+      workerFactory: () => {
+        spawns++
+        const pair = createStructuredClonePortPair()
+        runtimes.push(
+          createCanvasWorkerRuntime(pair.workerEndpoint, {
+            surfaceAllocator: createHeadlessWorkerSurfaceAllocator().allocator,
+            loadCanvasKit: () => Promise.resolve(ck)
+          })
+        )
+        return pair.hostEndpoint
+      },
+      assets: { canvasKitURL: '/canvaskit.wasm', bundledFontURLs: {} }
+    })
+
+    try {
+      await pool.bootstrap()
+      expect(spawns).toBe(1)
+
+      // First failure enters 1s cooldown (attempt 0).
+      pool.fail(new Error('first crash'))
+      expect(pool.isFailed()).toBe(true)
+      expect(pool.getFailure()?.message).toBe('first crash')
+      clockMs += SECOND_MS - 1
+      expect(pool.isFailed()).toBe(true)
+      await expect(pool.bootstrap()).rejects.toThrow('first crash')
+
+      // Once cooldown expires, a newly mounted surface can bootstrap a fresh worker.
+      clockMs += 1
+      expect(pool.isFailed()).toBe(false)
+      expect(pool.getFailure()).toBeNull()
+      await pool.bootstrap()
+      expect(spawns).toBe(2)
+
+      // Second quick failure escalates to 2s cooldown (attempt 1, capped at 2s).
+      pool.fail(new Error('second crash'))
+      expect(pool.isFailed()).toBe(true)
+      clockMs += SECOND_MS
+      expect(pool.isFailed()).toBe(true)
+      clockMs += SECOND_MS
+      expect(pool.isFailed()).toBe(false)
+      await pool.bootstrap()
+      expect(spawns).toBe(3)
+    } finally {
+      pool.dispose()
+      for (const runtime of runtimes) runtime.dispose()
     }
   })
 })

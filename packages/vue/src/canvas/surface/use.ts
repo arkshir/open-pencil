@@ -60,7 +60,7 @@ export function useCanvas(
     // A page can hold several canvases, as the docs site's feature stages do; one scrolled away
     // stops playing its shaders. A browser without IntersectionObserver counts it as shown.
     const onPage = useElementVisibility(canvasRef, { initialValue: true })
-    useShaderPlayback({
+    const playback = useShaderPlayback({
       editor,
       getRenderer: surface.getRenderer,
       getWorkerSink: surface.getWorkerLiveImageSink,
@@ -69,6 +69,7 @@ export function useCanvas(
       onPage: () => onPage.value,
       markDirty: surface.markDirty
     })
+    surface.onWorkerRestored(() => playback.resetLiveFrames())
   }
 
   const {

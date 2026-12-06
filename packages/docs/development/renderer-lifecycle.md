@@ -12,6 +12,7 @@ Generation rules:
 - Content generations invalidate affected pictures and tiles.
 - Page, scene, position-preview, and font versions all participate in picture and tile validity.
 - A stale build or raster result must be deleted rather than installed.
+- Worker-backed `scene` surfaces (`@open-pencil/core/canvas/worker`) mirror graphs and multiplex `OffscreenCanvas` WebGL2 contexts inside one shared module worker while keeping synchronous `editor.renderer` local; their `RemoteCanvasRenderer` handles hold settlement pending until the worker acknowledges the latest sent revision, page, and navigation generation.
 
 ## CanvasKit ownership
 

@@ -24,10 +24,24 @@ export interface CanvasWorkerHostOptions {
   getTimeOrigin?: () => number
 }
 
+/** Outcome of posting a live shader frame to a worker surface. */
+export type WorkerLiveImageDelivery = 'sent' | 'skipped' | 'transfer-failed'
+
+/** Error scoped to mounting or restoring a single worker surface (distinct from a worker crash). */
+export class WorkerSurfaceError extends Error {
+  readonly surfaceId: string
+  constructor(surfaceId: string, message: string) {
+    super(message)
+    this.name = 'WorkerSurfaceError'
+    this.surfaceId = surfaceId
+  }
+}
+
 /** Per-surface event callbacks subscribed on a {@link CanvasWorkerHost}. */
 export interface WorkerSurfaceEventHandlers {
   onFrameAck?: (ack: WorkerFrameAck) => void
   onPresentation?: (presentation: ColorProfile | null) => void
+  onRestored?: (presentation: ColorProfile) => void
   onLiveImageFallback?: (hash: string) => void
   onError?: (error: Error) => void
 }
@@ -119,7 +133,7 @@ export interface CanvasWorkerHost {
   setTransientPreview(params: WorkerSetTransientPreviewParams): void
   deleteTransientPreview(surfaceId: string, id: string): void
   clearTransientPreviews(surfaceId: string): void
-  setLiveImage(params: WorkerSetLiveImageParams): boolean
+  setLiveImage(params: WorkerSetLiveImageParams): WorkerLiveImageDelivery
   onSurfaceEvent(surfaceId: string, handlers: WorkerSurfaceEventHandlers): () => void
   onWorkerError(listener: (error: Error) => void): () => void
   dispose(): void

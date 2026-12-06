@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 
-import { configurePresentation, isHardwareRenderer } from '@open-pencil/core/canvas/worker'
+import { configurePresentation, isHardwareRenderer } from '@open-pencil/core/canvas'
 import type { ColorProfile } from '@open-pencil/scene-graph'
 
 const RGBA8 = 32856

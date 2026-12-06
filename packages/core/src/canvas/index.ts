@@ -45,3 +45,14 @@ export type {
 export { groupMarks, marksOverlap, type MarkGroup, type ScreenMark } from './marks/group'
 export { hitTestStatusLabels, type PlacedStatusLabel } from './labels/status'
 export { LabelCache, type CachedComponent, type CachedSection } from './labels/cache'
+export {
+  bitmapDimensions,
+  configurePresentation,
+  createWebGLContextParking,
+  hasFloatDrawingBuffer,
+  isHardwareRenderer,
+  type ColorManagedContext,
+  type PresentationRequest,
+  type WebGLContextParking,
+  type WebGLContextParkingOptions
+} from './webgl'

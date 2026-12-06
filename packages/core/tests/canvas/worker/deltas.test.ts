@@ -12,6 +12,7 @@ import {
   type WorkerDeltaBatch,
   type WorkerDeltaRenderer
 } from '#core/canvas/worker'
+import { applyDocumentDeltaToSurfaces } from '#core/canvas/worker/deltas'
 
 function createSpyRenderer() {
   const calls: string[] = []
@@ -387,5 +388,104 @@ describe('worker graph delta tracker and applicator', () => {
     } finally {
       tracker.stop()
     }
+  })
+
+  test('retains direct willChangeNode invalidation when updated or structural events occur in the same batch', () => {
+    const source = new SceneGraph()
+    const page = source.getPages()[0]
+    const frame = source.createNode('FRAME', page.id, {
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 120,
+      opacity: 1
+    })
+    const rect = source.createNode('RECTANGLE', frame.id, {
+      x: 10,
+      y: 10,
+      width: 40,
+      height: 40,
+      opacity: 1
+    })
+    const mirror = restoreWorkerGraphSnapshot(captureWorkerGraphSnapshot(source).snapshot)
+    const { renderer, calls } = createSpyRenderer()
+    const batches: WorkerDeltaBatch[] = []
+    const tracker = trackWorkerGraphDeltas(source, (batch) => batches.push(batch))
+
+    try {
+      // Direct write on rect followed by transform-only updateNode in the same batch.
+      source.willChangeNode(rect)
+      rect.opacity = 0.25
+      source.updateNode(rect.id, { x: 24 })
+
+      // Direct write on frame followed by structural child creation in the same batch.
+      source.willChangeNode(frame)
+      frame.opacity = 0.4
+      source.createNode('ELLIPSE', frame.id, { x: 2, y: 2, width: 10, height: 10 })
+
+      expect(tracker.flush()).toBe(true)
+      applyWorkerGraphDelta(mirror, [renderer], expectDefined(batches.at(-1)).delta)
+
+      expect(mirror.getNode(rect.id)?.opacity).toBe(0.25)
+      expect(mirror.getNode(rect.id)?.x).toBe(24)
+      expect(
+        calls.some((call) => call.startsWith(`picture:${rect.id}:`) && call.includes('opacity'))
+      ).toBe(true)
+      expect(mirror.getNode(frame.id)?.opacity).toBe(0.4)
+      expect(
+        calls.some((call) => call.startsWith(`picture:${frame.id}:`) && call.includes('opacity'))
+      ).toBe(true)
+    } finally {
+      tracker.stop()
+    }
+  })
+
+  test('wakes active surfaces on non-render delta revisions while skipping released or context-lost surfaces', () => {
+    const graph = new SceneGraph()
+    const page = graph.getPages()[0]
+    const doc = { graph, revision: 1 }
+    const { renderer } = createSpyRenderer()
+    const emptyDelta = {
+      nodes: [],
+      previews: [],
+      removed: [],
+      structural: [],
+      redrawNodes: [],
+      variables: [],
+      collections: [],
+      images: [],
+      removedImages: [],
+      forgottenImages: []
+    }
+    const woken: string[] = []
+    const makeSurface = (
+      id: string,
+      overrides: { released?: boolean; contextLost?: boolean; ackedRevision?: number } = {}
+    ) => ({
+      id,
+      documentId: 'doc-1',
+      disposed: false,
+      released: overrides.released ?? false,
+      contextLost: overrides.contextLost ?? false,
+      renderer,
+      latestRender: { documentRevision: 1, state: { currentPageId: page.id } },
+      lastAck: { documentRevision: overrides.ackedRevision ?? 1 },
+      dirty: false
+    })
+
+    const active = makeSurface('active')
+    const released = makeSurface('released', { released: true })
+    const lost = makeSurface('lost', { contextLost: true })
+
+    applyDocumentDeltaToSurfaces(
+      doc,
+      [active, released, lost],
+      { documentId: 'doc-1', documentRevision: 2, delta: emptyDelta },
+      (surface) => woken.push(surface.id)
+    )
+
+    expect(doc.revision).toBe(2)
+    expect(woken).toEqual(['active'])
+    expect(active.dirty).toBe(true)
   })
 })

@@ -172,8 +172,8 @@ const motionTransformSchema = v.object({
 })
 
 const heldMotionSchema = v.object({
-  base: v.custom<Partial<SceneNode>>((value) => isRecord(value)),
-  fields: v.custom<Partial<SceneNode>>((value) => isRecord(value)),
+  base: sceneNodeChangesSchema,
+  fields: sceneNodeChangesSchema,
   transform: motionTransformSchema,
   grip: vectorPointSchema
 })
@@ -519,6 +519,14 @@ export const workerEventSchema = v.variant('type', [
     type: v.literal('surface-presentation'),
     surfaceId: v.string(),
     presentation: v.nullable(colorProfileSchema)
+  }),
+  v.object({
+    type: v.literal('surface-restored'),
+    surfaceId: v.string(),
+    presentation: colorProfileSchema
+  }),
+  v.object({
+    type: v.literal('request-emoji-font')
   }),
   v.object({
     type: v.literal('frame-ack'),

@@ -1,17 +1,24 @@
-import type { SceneGraph } from '@open-pencil/scene-graph'
 import { createDeferred } from '@open-pencil/std/async'
 import { toError } from '@open-pencil/std/errors'
 import { randomHex } from '@open-pencil/std/random'
+import { BACKOFF, backoffDelay, type Backoff } from '@open-pencil/std/timing'
 
 import type { Editor } from '#core/editor'
-import { fontManager } from '#core/text/font/manager'
 
-import { trackWorkerGraphDeltas, type WorkerGraphDeltaTracker } from './deltas'
+import {
+  createWorkerDocumentSync,
+  type OwnedWorkerDocumentSync,
+  type WorkerDocumentSync
+} from './document-sync'
 import { createCanvasWorkerHost, type CanvasWorkerHost, type CanvasWorkerHostOptions } from './host'
-import type { WorkerDocumentSync } from './session'
 
 /** Options for {@link createSharedCanvasWorkerPool}. */
-export type SharedCanvasWorkerPoolOptions = CanvasWorkerHostOptions
+export interface SharedCanvasWorkerPoolOptions extends CanvasWorkerHostOptions {
+  /** Clock in milliseconds used to track failure retry cooldown (injectable for tests). */
+  now?: () => number
+  /** Retry backoff schedule applied after a worker failure before new mounts retry worker mode. */
+  backoff?: Backoff
+}
 
 /** Reference-counted lease binding one surface to an `Editor`'s shared worker document mirror. */
 export interface SharedWorkerDocumentLease {
@@ -37,19 +44,11 @@ export interface SharedCanvasWorkerPool {
   dispose(): void
 }
 
-interface SharedDocumentSubscriber {
-  onRevisionSent: (revision: number) => void
-  onDirty?: () => void
-}
-
 interface SharedDocumentEntry {
   readonly documentId: string
   readonly host: CanvasWorkerHost
-  readonly sync: WorkerDocumentSync
-  readonly subscribers: Set<SharedDocumentSubscriber>
-  readonly stopListeners: () => void
+  readonly sync: OwnedWorkerDocumentSync
   refCount: number
-  revision: number
   disposed: boolean
 }
 
@@ -78,21 +77,35 @@ async function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
 export function createSharedCanvasWorkerPool(
   options: SharedCanvasWorkerPoolOptions = {}
 ): SharedCanvasWorkerPool {
+  const now = options.now ?? (() => Date.now())
+  const backoff = options.backoff ?? BACKOFF.retry
+
   let host: CanvasWorkerHost | null = null
   let stopHostErrors: (() => void) | null = null
   let bootstrapPromise: Promise<{ workerTimeOrigin: number }> | null = null
   let bootstrappedResult: { workerTimeOrigin: number } | null = null
+  let bootstrappedAt: number | null = null
   let failure: Error | null = null
+  let failureCount = 0
+  let retryAfterMs = 0
   let disposed = false
 
   const documents = new Map<Editor, SharedDocumentEntry>()
   const failureListeners = new Set<(error: Error) => void>()
 
+  function activeFailure(): Error | null {
+    if (failure === null) return null
+    if (now() >= retryAfterMs) {
+      failure = null
+      return null
+    }
+    return failure
+  }
+
   function clearDocuments(): void {
     for (const entry of documents.values()) {
       entry.disposed = true
-      entry.stopListeners()
-      entry.subscribers.clear()
+      entry.sync.dispose()
     }
     documents.clear()
   }
@@ -104,12 +117,14 @@ export function createSharedCanvasWorkerPool(
     host = null
     bootstrapPromise = null
     bootstrappedResult = null
+    bootstrappedAt = null
     return active
   }
 
   function ensureHost(): CanvasWorkerHost {
     if (disposed) throw new Error('Canvas worker pool is disposed')
-    if (failure) throw failure
+    const currentFailure = activeFailure()
+    if (currentFailure) throw currentFailure
     if (host) return host
     const created = createCanvasWorkerHost(options)
     host = created
@@ -123,21 +138,23 @@ export function createSharedCanvasWorkerPool(
 
   function bootstrap(signal?: AbortSignal): Promise<{ workerTimeOrigin: number }> {
     if (disposed) return Promise.reject(new Error('Canvas worker pool is disposed'))
-    if (failure) return Promise.reject(failure)
+    const currentFailure = activeFailure()
+    if (currentFailure) return Promise.reject(currentFailure)
     if (bootstrappedResult) return raceAbort(Promise.resolve(bootstrappedResult), signal)
 
     if (!bootstrapPromise) {
       const activeHost = ensureHost()
       const loading = activeHost.bootstrap().then(
         (result) => {
-          if (host === activeHost && !disposed && !failure) {
+          if (host === activeHost && !disposed && activeFailure() === null) {
             bootstrappedResult = result
+            bootstrappedAt = now()
           }
           return result
         },
         (error: unknown) => {
           const normalized = toError(error)
-          if (host === activeHost) detachHost()?.dispose()
+          if (host === activeHost) fail(normalized)
           throw normalized
         }
       )
@@ -151,120 +168,17 @@ export function createSharedCanvasWorkerPool(
 
   function createDocumentEntry(editor: Editor, activeHost: CanvasWorkerHost): SharedDocumentEntry {
     const documentId = `doc-${randomHex(8)}`
-    const subscribers = new Set<SharedDocumentSubscriber>()
-    let lastSyncedGraph: SceneGraph | null = null
-    let deltaTracker: WorkerGraphDeltaTracker | null = null
-
-    const isLive = () => !entry.disposed && host === activeHost
-    const broadcastRevision = (revision: number) => {
-      for (const sub of Array.from(subscribers)) sub.onRevisionSent(revision)
-    }
-    const broadcastDirty = () => {
-      for (const sub of Array.from(subscribers)) sub.onDirty?.()
-    }
-
-    const syncSnapshot = (): number => {
-      if (!isLive()) return entry.revision
-      deltaTracker?.stop()
-      deltaTracker = null
-      entry.revision++
-      const graph = editor.graph
-      lastSyncedGraph = graph
-      broadcastRevision(entry.revision)
-      activeHost.syncDocument(documentId, graph, entry.revision)
-      deltaTracker = trackWorkerGraphDeltas(
-        graph,
-        ({ delta, transfer }) => {
-          if (!isLive() || editor.graph !== graph) return
-          entry.revision++
-          broadcastRevision(entry.revision)
-          activeHost.applyDocumentDelta(documentId, entry.revision, delta, transfer)
-        },
-        { onDirty: broadcastDirty }
-      )
-      return entry.revision
-    }
-
-    const scheduleIfDirty = (): boolean => {
-      if (!isLive() || entry.revision === 0) return false
-      if (editor.graph !== lastSyncedGraph) return true
-      if (!deltaTracker?.hasPendingChanges()) return false
-      deltaTracker.schedule()
-      return true
-    }
-
-    const sync: WorkerDocumentSync = {
-      get revision() {
-        return entry.revision
-      },
-      ensureSynced() {
-        if (entry.revision === 0 || editor.graph !== lastSyncedGraph) return syncSnapshot()
-        return entry.revision
-      },
-      flush() {
-        if (!isLive()) return entry.revision
-        if (entry.revision === 0 || editor.graph !== lastSyncedGraph) return syncSnapshot()
-        deltaTracker?.flush()
-        return entry.revision
-      },
-      scheduleIfDirty,
-      markForgottenImage(hash) {
-        deltaTracker?.markForgottenImage(hash)
-      },
-      markRedrawNode(nodeId) {
-        deltaTracker?.markRedrawNode(nodeId)
-      },
-      subscribe(onRevisionSent, onDirty) {
-        const subscriber: SharedDocumentSubscriber = { onRevisionSent, onDirty }
-        subscribers.add(subscriber)
-        return () => {
-          subscribers.delete(subscriber)
-        }
-      }
-    }
-
-    const fonts = options.fonts ?? fontManager
-    const forwardBlocked = (
-      graph: SceneGraph,
-      block: readonly string[],
-      unblock: readonly string[]
-    ) => {
-      if (!isLive() || graph !== editor.graph || entry.revision === 0) return
-      entry.revision++
-      broadcastRevision(entry.revision)
-      activeHost.updateBlockedNodes(documentId, entry.revision, block, unblock)
-    }
-    const onSettingsChanged = () => {
-      if (scheduleIfDirty()) broadcastDirty()
-    }
-    const stopGraphReplaced = editor.onEditorEvent('graph:replaced', () => {
-      if (isLive() && entry.revision > 0) syncSnapshot()
-    })
-    const stopColorSpace = editor.onEditorEvent('document:color-space-changed', onSettingsChanged)
-    const stopKind = editor.onEditorEvent('document:kind-changed', onSettingsChanged)
-    const stopLibraries = editor.onEditorEvent('document:libraries-changed', onSettingsChanged)
-    const stopNodesBlocked = fonts.onNodesBlocked((graph, ids) => forwardBlocked(graph, ids, []))
-    const stopNodesUnblocked = fonts.onNodesUnblocked((graph, ids) =>
-      forwardBlocked(graph, [], ids)
-    )
-
     const entry: SharedDocumentEntry = {
       documentId,
       host: activeHost,
-      sync,
-      subscribers,
-      stopListeners() {
-        deltaTracker?.stop()
-        deltaTracker = null
-        stopGraphReplaced()
-        stopColorSpace()
-        stopKind()
-        stopLibraries()
-        stopNodesBlocked()
-        stopNodesUnblocked()
-      },
+      sync: createWorkerDocumentSync({
+        host: activeHost,
+        editor,
+        documentId,
+        fonts: options.fonts,
+        isLive: () => !entry.disposed && host === activeHost
+      }),
       refCount: 0,
-      revision: 0,
       disposed: false
     }
     return entry
@@ -292,10 +206,10 @@ export function createSharedCanvasWorkerPool(
         bound.refCount--
         if (bound.refCount > 0) return
         bound.disposed = true
-        bound.stopListeners()
-        bound.subscribers.clear()
+        const syncedRevision = bound.sync.revision
+        bound.sync.dispose()
         documents.delete(editor)
-        if (host === bound.host && bound.revision > 0) {
+        if (host === bound.host && syncedRevision > 0) {
           bound.host.disposeDocument(bound.documentId)
         }
       }
@@ -303,8 +217,15 @@ export function createSharedCanvasWorkerPool(
   }
 
   function fail(error: Error): void {
-    if (disposed || failure !== null) return
+    if (disposed || activeFailure() !== null) return
+    const currentMs = now()
+    if (bootstrappedAt !== null && currentMs - bootstrappedAt >= backoff.capMs) {
+      failureCount = 0
+    }
+    const delayMs = backoffDelay(failureCount, backoff)
+    failureCount++
     failure = error
+    retryAfterMs = currentMs + delayMs
     clearDocuments()
     detachHost()?.dispose()
     for (const listener of Array.from(failureListeners)) listener(error)
@@ -329,8 +250,8 @@ export function createSharedCanvasWorkerPool(
     bootstrap,
     acquireDocument,
     fail,
-    isFailed: () => failure !== null,
-    getFailure: () => failure,
+    isFailed: () => activeFailure() !== null,
+    getFailure: () => activeFailure(),
     onFailure,
     getDocumentRefCount: (editor) => documents.get(editor)?.refCount ?? 0,
     getActiveDocumentCount: () => documents.size,

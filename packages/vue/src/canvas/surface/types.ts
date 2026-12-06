@@ -1,4 +1,5 @@
 import type { EditorState } from '@open-pencil/core'
+import type { SkiaRenderer } from '@open-pencil/core/canvas'
 import type { CanvasWorkerFactory } from '@open-pencil/core/canvas/worker'
 import type { ViewportTransform } from '@open-pencil/core/geometry'
 import type { ColorProfile } from '@open-pencil/scene-graph'
@@ -80,6 +81,11 @@ export interface UseCanvasOptions {
    * document graph, history, and editor event bus.
    */
   getRenderState?: () => EditorState
+  /**
+   * Returns the matching pane's local overlay renderer so worker scene profiler HUD metrics update
+   * only that pane rather than overwriting every split pane.
+   */
+  getOverlayRenderer?: () => SkiaRenderer | null
   /**
    * Called after each frame this canvas draws, with the pan and zoom it was drawn at. DOM laid
    * over the canvas, such as preview islands, follows these to stay in step with the drawing

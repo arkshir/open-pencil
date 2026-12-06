@@ -4,6 +4,7 @@ import { toError } from '@open-pencil/std/errors'
 import { DEADLINE_MS, withDeadline } from '@open-pencil/std/timing'
 
 import { locateCanvasKitFile } from '#core/canvaskit'
+import { NOTO_COLOR_EMOJI_FAMILY } from '#core/text/emoji'
 import { fontManager, type FontManager } from '#core/text/font/manager'
 
 import { currentTimeOrigin } from './defaults'
@@ -22,22 +23,25 @@ import {
   type WorkerTileMemory
 } from './protocol'
 import { captureWorkerGraphSnapshot } from './snapshot'
-import type {
-  CanvasWorkerHost,
-  CanvasWorkerHostOptions,
-  WorkerAttachSurfaceParams,
-  WorkerRenderParams,
-  WorkerResizeSurfaceParams,
-  WorkerRestoreSurfaceParams,
-  WorkerSetLiveImageParams,
-  WorkerSetTransientPreviewParams,
-  WorkerSurfaceEventHandlers
+import {
+  WorkerSurfaceError,
+  type CanvasWorkerHost,
+  type CanvasWorkerHostOptions,
+  type WorkerAttachSurfaceParams,
+  type WorkerLiveImageDelivery,
+  type WorkerRenderParams,
+  type WorkerResizeSurfaceParams,
+  type WorkerRestoreSurfaceParams,
+  type WorkerSetLiveImageParams,
+  type WorkerSetTransientPreviewParams,
+  type WorkerSurfaceEventHandlers
 } from './types'
 
 export type {
   CanvasWorkerHost,
   CanvasWorkerHostOptions,
   WorkerAttachSurfaceParams,
+  WorkerLiveImageDelivery,
   WorkerRenderParams,
   WorkerResizeSurfaceParams,
   WorkerRestoreSurfaceParams,
@@ -114,11 +118,11 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
     pending.resolve(value)
   }
 
-  function rejectRequest<T>(map: Map<number, Deferred<T>>, requestId: number, error: string): void {
+  function rejectRequest<T>(map: Map<number, Deferred<T>>, requestId: number, error: Error): void {
     const pending = map.get(requestId)
     if (!pending) return
     map.delete(requestId)
-    pending.reject(new Error(error))
+    pending.reject(error)
   }
 
   function notifySurface(
@@ -169,10 +173,22 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
         resolveRequest(surfaceRequests, event.requestId, { presentation: event.presentation })
         return
       case 'surface-error':
-        rejectRequest(surfaceRequests, event.requestId, event.error)
+        rejectRequest(
+          surfaceRequests,
+          event.requestId,
+          new WorkerSurfaceError(event.surfaceId, event.error)
+        )
         return
       case 'surface-presentation':
         notifySurface(event.surfaceId, (handler) => handler.onPresentation?.(event.presentation))
+        return
+      case 'surface-restored':
+        notifySurface(event.surfaceId, (handler) => handler.onRestored?.(event.presentation))
+        return
+      case 'request-emoji-font':
+        if (!fonts.isLoaded(NOTO_COLOR_EMOJI_FAMILY)) {
+          void fonts.loadRemoteFont(NOTO_COLOR_EMOJI_FAMILY, 'Regular').catch(() => undefined)
+        }
         return
       case 'frame-ack':
         notifySurface(event.surfaceId, (handler) => handler.onFrameAck?.(event))
@@ -429,11 +445,11 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
     postCommand({ type: 'clear-transient-previews', surfaceId })
   }
 
-  function setLiveImage(params: WorkerSetLiveImageParams): boolean {
+  function setLiveImage(params: WorkerSetLiveImageParams): WorkerLiveImageDelivery {
     const active = endpoint
     if (disposed || !active) {
       closeWorkerLiveImageFrame(params.frame)
-      return false
+      return 'skipped'
     }
     const { command, transfer } = buildSetLiveImageTransfer(
       params.surfaceId,
@@ -444,10 +460,10 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
     try {
       if (transfer.length > 0) active.postMessage(command, transfer)
       else active.postMessage(command)
-      return true
+      return 'sent'
     } catch {
       closeWorkerLiveImageFrame(params.frame)
-      return false
+      return 'transfer-failed'
     }
   }
 

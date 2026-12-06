@@ -1,43 +1,21 @@
 import type { CanvasKit } from '@open-pencil/canvaskit'
-import type { ColorProfile } from '@open-pencil/scene-graph'
+import type { ColorProfile, SceneGraph } from '@open-pencil/scene-graph'
+import { errorMessage } from '@open-pencil/std/errors'
 
-import type { WorkerSurfaceRecord } from './defaults'
+import type { ImagePreviewDecoder } from '#core/canvas/images/previews'
+import { SkiaRenderer } from '#core/canvas/renderer/skia'
+import { bitmapDimensions } from '#core/canvas/webgl'
+
+import { applyPlaceholders, type WorkerSurfaceRecord } from './defaults'
 import type { WorkerFontDocumentLike } from './fonts'
-import { resizeWorkerSurface } from './presentation'
+import { installWorkerImagePreviewDecoder } from './images'
+import {
+  applySurfaceDimensions,
+  resizeWorkerSurface,
+  syncSurfaceDocumentColorSpace
+} from './presentation'
 import type { WorkerCommand, WorkerEvent } from './protocol'
-import type { WorkerSurfaceAllocator } from './surface-allocator'
-
-type WebGLCanvas = Parameters<CanvasKit['GetWebGLContext']>[0]
-type WebGLContextAttributes = Parameters<CanvasKit['GetWebGLContext']>[1]
-type WebGLHandle = ReturnType<CanvasKit['GetWebGLContext']>
-
-/** Configuration for {@link createWebGLContextParking}. */
-export interface WebGLContextParkingOptions {
-  /** Creates a throwaway 1×1 canvas (`HTMLCanvasElement` on main thread, `OffscreenCanvas` in workers). */
-  createParkingCanvas: () => WebGLCanvas | null
-  /** Optional attributes forwarded to `CanvasKit.GetWebGLContext` for the parking canvas. */
-  contextAttributes?: WebGLContextAttributes
-}
-
-/** Releases WebGL contexts from CanvasKit while parking the active slot on a 1×1 fallback context. */
-export interface WebGLContextParking {
-  release(
-    ck: CanvasKit,
-    handle: WebGLHandle,
-    context: WebGL2RenderingContext | WebGLRenderingContext | null
-  ): void
-}
-
-function tryActivateParking(ck: CanvasKit, parking: WebGLHandle): boolean {
-  try {
-    const grContext = ck.MakeGrContext(parking)
-    if (!grContext) return false
-    grContext.delete()
-    return true
-  } catch {
-    return false
-  }
-}
+import type { WorkerAllocatedSurface, WorkerSurfaceAllocator } from './surface-allocator'
 
 /** Worker-side mirrored document entry with deferred disposal while surfaces remain attached. */
 export interface MirroredDocumentRecord extends WorkerFontDocumentLike {
@@ -152,7 +130,7 @@ export function postMountError(
   post({ type: 'worker-error', surfaceId: record.surfaceId, error })
 }
 
-/** Posts `surface-ready` for explicit mount requests, or `surface-presentation` after context restore. */
+/** Posts `surface-ready` for explicit mount requests, or `surface-presentation` + `surface-restored` after context restore. */
 export function postMountReady(
   post: (event: WorkerEvent) => void,
   record: WorkerSurfaceRecord,
@@ -162,11 +140,12 @@ export function postMountReady(
   record.contextLost = false
   record.pendingMountRequestId = null
   const { surfaceId } = record
-  post(
-    requestId !== null
-      ? { type: 'surface-ready', requestId, surfaceId, presentation }
-      : { type: 'surface-presentation', surfaceId, presentation }
-  )
+  if (requestId !== null) {
+    post({ type: 'surface-ready', requestId, surfaceId, presentation })
+    return
+  }
+  post({ type: 'surface-presentation', surfaceId, presentation })
+  post({ type: 'surface-restored', surfaceId, presentation })
 }
 
 /** Updates a retained surface record from a `restore-surface` command before remounting. */
@@ -199,22 +178,7 @@ export function resizeWorkerSurfaceGuarded(
   if (!ck || record.disposed) return false
   const previousGl = record.allocated?.glContext ?? null
   if (record.contextLost || isWebGLContextLost(previousGl)) {
-    record.width = command.width
-    record.height = command.height
-    record.dpr = command.dpr
-    if (command.documentColorSpace) record.documentColorSpace = command.documentColorSpace
-    if (command.wideGamutDisplay !== undefined) record.wideGamutDisplay = command.wideGamutDisplay
-    if (record.latestRender) {
-      record.latestRender = {
-        ...record.latestRender,
-        state: {
-          ...record.latestRender.state,
-          viewportWidth: command.width,
-          viewportHeight: command.height,
-          dpr: command.dpr
-        }
-      }
-    }
+    applySurfaceDimensions(record, command)
     return false
   }
   return resizeWorkerSurface(ck, allocator, record, command, (event) => {
@@ -224,6 +188,60 @@ export function resizeWorkerSurfaceGuarded(
     if (isFailure && isWebGLContextLost(previousGl)) return
     post(event)
   })
+}
+
+/** Tears down `record`'s active renderer, previews, live images, and GPU context allocation. */
+export function unmountWorkerSurface(
+  record: WorkerSurfaceRecord,
+  cancelFrame: (record: WorkerSurfaceRecord) => void
+): void {
+  record.generation++
+  cancelFrame(record)
+  const renderer = record.renderer
+  const allocated = record.allocated
+  record.renderer = null
+  record.allocated = null
+  record.lastAck = null
+  record.previews.clear(renderer)
+  record.liveImages.reset()
+  if (renderer && !renderer.isDestroyed()) renderer.destroy()
+  allocated?.releaseContext()
+}
+
+/**
+ * Re-binds and invalidates every surface mirroring `documentId` after a `set-document` snapshot,
+ * deferring WebGL color-space reconfiguration while a surface's context is lost.
+ */
+export function syncSurfacesAfterDocumentReplace(params: {
+  ck: CanvasKit | null
+  allocator: WorkerSurfaceAllocator
+  surfaces: Iterable<WorkerSurfaceRecord>
+  documentId: string
+  graph: SceneGraph
+  post: (event: WorkerEvent) => void
+  scheduleRedraw: (record: WorkerSurfaceRecord) => void
+}): void {
+  const { ck, allocator, surfaces, documentId, graph, post, scheduleRedraw } = params
+  for (const record of surfaces) {
+    if (record.documentId !== documentId) continue
+    if (record.contextLost || isWebGLContextLost(record.allocated?.glContext ?? null)) {
+      record.documentColorSpace = graph.documentColorSpace
+      record.dirty = true
+      continue
+    }
+    if (!record.renderer) {
+      record.documentColorSpace = graph.documentColorSpace
+      continue
+    }
+    syncSurfaceDocumentColorSpace(ck, allocator, record, graph.documentColorSpace, post)
+    record.renderer.tiledScene.invalidateStructure()
+    record.renderer.invalidateAllPictures()
+    record.previews.rebind(record.renderer, graph)
+    record.dirty = true
+    if (record.latestRender && graph.getNode(record.latestRender.state.currentPageId)) {
+      scheduleRedraw(record)
+    }
+  }
 }
 
 /** Permanently disposes a surface record, detaching its context-loss listeners and GPU resources. */
@@ -239,56 +257,133 @@ export function disposeWorkerSurfaceRecord(
 }
 
 /**
- * Creates a per-`CanvasKit` 1×1 parking-context releaser.
- *
- * `CanvasKit.deleteContext` removes the handle from Emscripten's table but leaves `ck.ctx` pointing
- * at the last current WebGL context, pinning the deleted canvas alive. Making a tiny 1×1 parking
- * context current releases that reference; if WebKit drops the oldest parking context under tab
- * churn, the stale handle is deleted and replaced transparently.
+ * Allocates a worker Skia surface and configures its `SkiaRenderer` with throw-safe disposal of
+ * `allocated.surface` and `allocated.releaseContext()` if setup fails before ownership transfers.
  */
-export function createWebGLContextParking(
-  options: WebGLContextParkingOptions
-): WebGLContextParking {
-  const handles = new WeakMap<CanvasKit, WebGLHandle>()
-
-  function obtainHandle(ck: CanvasKit): WebGLHandle | null {
-    const existing = handles.get(ck)
-    if (existing !== undefined) return existing
-    const canvas = options.createParkingCanvas()
-    if (!canvas) return null
-    canvas.width = 1
-    canvas.height = 1
-    const handle = options.contextAttributes
-      ? ck.GetWebGLContext(canvas, options.contextAttributes)
-      : ck.GetWebGLContext(canvas)
-    if (!handle) return null
-    handles.set(ck, handle)
-    return handle
-  }
-
-  function dropHandle(ck: CanvasKit, parking: WebGLHandle): void {
-    handles.delete(ck)
-    try {
-      ck.deleteContext(parking)
-      // oxlint-disable-next-line @open-pencil/runtime/no-silent-catch -- Evicted parking handle may already be gone.
-    } catch {}
-  }
-
-  function park(ck: CanvasKit): void {
-    const parking = obtainHandle(ck)
-    if (!parking || tryActivateParking(ck, parking)) return
-    dropHandle(ck, parking)
-    const replacement = obtainHandle(ck)
-    if (replacement && !tryActivateParking(ck, replacement)) {
-      dropHandle(ck, replacement)
+export function allocateMountedSurface(params: {
+  ck: CanvasKit
+  allocator: WorkerSurfaceAllocator
+  record: WorkerSurfaceRecord
+  graph: SceneGraph | null
+  width: number
+  height: number
+  dpr: number
+  onPreviewReady: () => void
+  onEmojiFontNeeded?: () => void
+  createImagePreviewDecoder?: () => ImagePreviewDecoder | null
+}): { allocated: WorkerAllocatedSurface; renderer: SkiaRenderer } | null {
+  const { ck, allocator, record, graph, width, height, dpr } = params
+  const bitmap = bitmapDimensions(width, height, dpr)
+  let allocated: WorkerAllocatedSurface | null = null
+  let renderer: SkiaRenderer | null = null
+  try {
+    allocated = allocator.create(ck, {
+      canvas: record.canvas,
+      width: bitmap.width,
+      height: bitmap.height,
+      documentColorSpace: record.documentColorSpace,
+      wideGamutDisplay: record.wideGamutDisplay
+    })
+    if (!allocated) return null
+    renderer = new SkiaRenderer(ck, allocated.surface, allocated.glContext)
+    installWorkerImagePreviewDecoder(
+      renderer,
+      params.onPreviewReady,
+      params.createImagePreviewDecoder
+    )
+    renderer.presentationColorSpace = allocated.presentation
+    renderer.tracksSceneSettlement = true
+    renderer.onEmojiFontNeeded = params.onEmojiFontNeeded
+    applyPlaceholders(renderer, record.placeholders)
+    if (record.memory) renderer.tiledScene.setMemory(record.memory)
+    if (record.profilerVisible) renderer.profiler.setVisible(true)
+    if (graph) record.previews.rebind(renderer, graph)
+    record.allocated = allocated
+    record.renderer = renderer
+    return { allocated, renderer }
+  } catch (error) {
+    if (renderer && !renderer.isDestroyed()) {
+      record.previews.clear(renderer)
+      renderer.destroy()
+    } else {
+      allocated?.surface.dispose()
     }
+    allocated?.releaseContext()
+    throw error
   }
+}
 
-  return {
-    release(ck, handle, context) {
-      const wasCurrent = context !== null && Reflect.get(ck, 'ctx') === context
-      ck.deleteContext(handle)
-      if (wasCurrent) park(ck)
-    }
+/** Coordinates unmounting any prior renderer, allocating a surface, loading fonts, and posting readiness or errors. */
+export async function mountWorkerSurface(params: {
+  ck: CanvasKit | null
+  allocator: WorkerSurfaceAllocator
+  record: WorkerSurfaceRecord
+  requestId: number | null
+  width: number
+  height: number
+  dpr: number
+  graph: SceneGraph | null
+  isRuntimeDisposed: () => boolean
+  unmount: (record: WorkerSurfaceRecord) => void
+  scheduleRedraw: (record: WorkerSurfaceRecord) => void
+  post: (event: WorkerEvent) => void
+  onEmojiFontNeeded: () => void
+  createImagePreviewDecoder?: () => ImagePreviewDecoder | null
+}): Promise<void> {
+  const { ck, allocator, record, requestId, width, height, dpr, post, scheduleRedraw } = params
+  params.unmount(record)
+  record.width = width
+  record.height = height
+  record.dpr = dpr
+  const generation = record.generation
+  record.pendingMountRequestId = requestId
+  if (!ck) {
+    postMountError(
+      post,
+      record,
+      requestId,
+      'CanvasKit is not bootstrapped inside the render worker'
+    )
+    return
   }
+  const wake = () => {
+    record.dirty = true
+    scheduleRedraw(record)
+  }
+  let mounted: ReturnType<typeof allocateMountedSurface>
+  try {
+    mounted = allocateMountedSurface({
+      ck,
+      allocator,
+      record,
+      graph: params.graph,
+      width,
+      height,
+      dpr,
+      onPreviewReady: wake,
+      onEmojiFontNeeded: params.onEmojiFontNeeded,
+      createImagePreviewDecoder: params.createImagePreviewDecoder
+    })
+  } catch (error) {
+    if (!params.isRuntimeDisposed() && !record.disposed && record.generation === generation) {
+      postMountError(post, record, requestId, errorMessage(error))
+    }
+    return
+  }
+  if (!mounted) {
+    postMountError(post, record, requestId, 'WebGL2 surface is unavailable in the render worker')
+    return
+  }
+  try {
+    await mounted.renderer.loadFonts(wake)
+  } catch (error) {
+    if (record.generation === generation) params.unmount(record)
+    if (!params.isRuntimeDisposed() && !record.disposed && record.generation === generation + 1) {
+      postMountError(post, record, requestId, errorMessage(error))
+    }
+    return
+  }
+  if (params.isRuntimeDisposed() || record.disposed || record.generation !== generation) return
+  postMountReady(post, record, requestId, mounted.allocated.presentation)
+  if (record.latestRender) wake()
 }

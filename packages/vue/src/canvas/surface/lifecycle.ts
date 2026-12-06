@@ -400,6 +400,7 @@ export function createCanvasSurfaceManager({
     applyTileMemory,
     getRenderer: () => state.renderer,
     getWorkerLiveImageSink: workerSurface.getLiveImageSink,
+    onWorkerRestored: workerSurface.onRestored,
     getPresentation: () =>
       workerSurface.isActive() ? workerSurface.getPresentation() : state.presentation
   }

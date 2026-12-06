@@ -7,12 +7,9 @@ import type { ColorProfile } from '@open-pencil/scene-graph'
 import { expectDefined } from '@open-pencil/test-support/assert'
 import { asDouble } from '@open-pencil/test-support/doubles'
 
-import {
-  bitmapDimensions,
-  configurePresentation,
-  createWebGL2WorkerSurfaceAllocator,
-  isHardwareRenderer
-} from '#core/canvas/worker'
+import { bitmapDimensions, configurePresentation, isHardwareRenderer } from '#core/canvas'
+import { createWebGL2WorkerSurfaceAllocator } from '#core/canvas/worker'
+import { resizeWorkerSurface } from '#core/canvas/worker/presentation'
 
 const RGBA8 = 32856
 const RGBA16F = 34842
@@ -227,5 +224,110 @@ describe('worker color-space presentation and WebGL2 allocator', () => {
     expect(allocated).toBeNull()
     expect(deletedContexts).toEqual([1])
     expect(counts().grContextCreates).toBe(0)
+  })
+
+  test('releases WebGL handle and GrContext when MakeGrContext or MakeOnScreenGLSurface throws', () => {
+    const allocator = createWebGL2WorkerSurfaceAllocator()
+    const { ck, deletedContexts, counts } = createFakeCanvasKit()
+    const glCanvas = createFakeGLCanvas()
+
+    const origMakeGr = ck.MakeGrContext
+    ck.MakeGrContext = () => {
+      throw new Error('MakeGrContext boom')
+    }
+    expect(() =>
+      allocator.create(ck, {
+        canvas: glCanvas.canvas,
+        width: 120,
+        height: 90,
+        documentColorSpace: 'srgb',
+        wideGamutDisplay: false
+      })
+    ).toThrow('MakeGrContext boom')
+    expect(deletedContexts).toEqual([1])
+    expect(counts().grContextDeletes).toBe(0)
+
+    ck.MakeGrContext = origMakeGr
+    ck.MakeOnScreenGLSurface = () => {
+      throw new Error('MakeOnScreenGLSurface boom')
+    }
+    expect(() =>
+      allocator.create(ck, {
+        canvas: glCanvas.canvas,
+        width: 120,
+        height: 90,
+        documentColorSpace: 'srgb',
+        wideGamutDisplay: false
+      })
+    ).toThrow('MakeOnScreenGLSurface boom')
+    expect(deletedContexts).toEqual([1, 2])
+    expect(counts().grContextDeletes).toBe(1)
+  })
+
+  test('disposes replacement surface and new context when replaceSurface throws during resize', () => {
+    const { ck } = createFakeCanvasKit()
+    for (const sameContext of [false, true]) {
+      let nextDisposed = 0
+      let nextContextReleased = 0
+      let prevContextReleased = 0
+      const previous = {
+        surface: asDouble<Surface>({ dispose: noop }),
+        glContext: null,
+        presentation: 'srgb' as const,
+        sameContext: false,
+        releaseContext() {
+          prevContextReleased++
+        }
+      }
+      const next = {
+        surface: asDouble<Surface>({
+          dispose() {
+            nextDisposed++
+          }
+        }),
+        glContext: null,
+        presentation: 'display-p3' as const,
+        sameContext,
+        releaseContext() {
+          nextContextReleased++
+        }
+      }
+      const renderer = {
+        presentationColorSpace: 'srgb' as ColorProfile,
+        replaceSurface() {
+          throw new Error('replaceSurface boom')
+        }
+      }
+      const record = {
+        surfaceId: 'surface-throw',
+        canvas: null,
+        allocated: previous,
+        renderer:
+          asDouble<NonNullable<Parameters<typeof resizeWorkerSurface>[2]['renderer']>>(renderer),
+        latestRender: null,
+        lastAck: null,
+        width: 100,
+        height: 80,
+        dpr: 1,
+        documentColorSpace: 'srgb' as ColorProfile,
+        wideGamutDisplay: true,
+        dirty: false,
+        disposed: false
+      }
+      expect(() =>
+        resizeWorkerSurface(
+          ck,
+          { create: () => next, resize: () => (sameContext ? next : null) },
+          record,
+          { width: 200, height: 120, dpr: 1 },
+          noop
+        )
+      ).toThrow('replaceSurface boom')
+      expect(nextDisposed).toBe(1)
+      expect(nextContextReleased).toBe(sameContext ? 0 : 1)
+      expect(prevContextReleased).toBe(0)
+      expect(record.allocated).toBe(previous)
+      expect(renderer.presentationColorSpace).toBe('srgb')
+    }
   })
 })

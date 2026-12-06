@@ -90,20 +90,17 @@ export {
 export { alignWorkerTimestamp, emitAlignedWorkerTelemetry, toRemoteSceneMetrics } from './telemetry'
 export {
   attachCanvasContextListeners,
-  createWebGLContextParking,
   type ContextLossHandlers,
-  type ContextLossTarget,
-  type WebGLContextParking,
-  type WebGLContextParkingOptions
+  type ContextLossTarget
 } from './context-lifecycle'
+export { placeholdersEqual } from './fonts'
 export {
-  bitmapDimensions,
-  configurePresentation,
-  hasFloatDrawingBuffer,
-  isHardwareRenderer,
-  type ColorManagedContext,
-  type PresentationRequest
-} from './presentation'
+  createWorkerDocumentSync,
+  type OwnedWorkerDocumentSync,
+  type WorkerDocumentSync,
+  type WorkerDocumentSyncOptions
+} from './document-sync'
+export { WorkerSurfaceError, type WorkerLiveImageDelivery } from './types'
 export {
   createWebGL2WorkerSurfaceAllocator,
   type WebGL2WorkerSurfaceAllocatorOptions,
@@ -138,7 +135,6 @@ export {
 } from './shared-host'
 export {
   createWorkerSceneController,
-  type WorkerDocumentSync,
   type WorkerSceneController,
   type WorkerSceneControllerOptions
 } from './session'

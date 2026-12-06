@@ -20,11 +20,14 @@ export type WorkerDeltaRenderer = GraphEventRenderer &
 export interface WorkerDeltaSurfaceTarget {
   readonly documentId: string
   readonly disposed: boolean
+  readonly released?: boolean
+  readonly contextLost?: boolean
   readonly renderer: WorkerDeltaRenderer | null
   readonly latestRender: {
     readonly documentRevision: number
     readonly state: { readonly currentPageId: string }
   } | null
+  readonly lastAck: { readonly documentRevision: number } | null
   dirty: boolean
 }
 
@@ -204,7 +207,6 @@ export function applyDocumentDeltaToSurfaces<T extends WorkerDeltaSurfaceTarget>
 ): void {
   const { documentId, documentRevision, delta } = command
   if (!doc || documentRevision <= doc.revision) return
-  const previousRevision = doc.revision
   doc.revision = documentRevision
   const targets = [...surfaces].filter(
     (record) => record.documentId === documentId && !record.disposed
@@ -216,11 +218,12 @@ export function applyDocumentDeltaToSurfaces<T extends WorkerDeltaSurfaceTarget>
   )
   for (const record of targets) {
     record.dirty = true
+    if (record.released || record.contextLost || !record.renderer) continue
     const pending = record.latestRender
     if (
       pending &&
-      previousRevision < pending.documentRevision &&
       doc.revision >= pending.documentRevision &&
+      (record.lastAck?.documentRevision ?? 0) < doc.revision &&
       doc.graph.getNode(pending.state.currentPageId)
     ) {
       wakeSurface(record)

@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 
+import {
+  createCanvasTransferPortPair,
+  EventfulOffscreenCanvas
+} from '#core-tests/helpers/canvas/context-port'
 import { readSurfaceRGBA } from '#core-tests/helpers/canvas/worker-loopback'
 import { noop } from 'es-toolkit'
 
@@ -10,14 +14,13 @@ import { sleep } from '@open-pencil/std/timing'
 import { expectDefined } from '@open-pencil/test-support/assert'
 import { asDouble } from '@open-pencil/test-support/doubles'
 
+import { createWebGLContextParking } from '#core/canvas'
 import {
   attachCanvasContextListeners,
   createCanvasWorkerHost,
   createCanvasWorkerRuntime,
   createWebGL2WorkerSurfaceAllocator,
-  createWebGLContextParking,
   createWorkerSceneController,
-  type CanvasWorkerEndpoint,
   type WorkerFrameAck,
   type WorkerSurfaceAllocator
 } from '#core/canvas/worker'
@@ -32,66 +35,12 @@ const POLL_MS = 5
 /** Brief wait confirming lost or detached surfaces emit no frames. */
 const QUIET_MS = 25
 
-class EventfulOffscreenCanvas extends EventTarget {
-  width = 1
-  height = 1
-}
-
 async function waitFor(predicate: () => boolean, label: string): Promise<void> {
   for (let tick = 0; tick <= 200; tick++) {
     if (predicate()) return
     await sleep(POLL_MS)
   }
   throw new Error(`Timed out waiting for: ${label}`)
-}
-
-function createCanvasTransferPortPair() {
-  let closed = false
-  let terminated = false
-  const isStopped = () => closed || terminated
-
-  function clonePreservingCanvas(message: unknown): unknown {
-    if (
-      typeof message === 'object' &&
-      message !== null &&
-      'canvas' in message &&
-      message.canvas instanceof EventfulOffscreenCanvas
-    ) {
-      const { canvas, ...rest } = message as { canvas: EventfulOffscreenCanvas }
-      return { ...structuredClone(rest), canvas }
-    }
-    return structuredClone(message)
-  }
-
-  function deliver(target: CanvasWorkerEndpoint, data: unknown) {
-    if (isStopped()) return
-    queueMicrotask(() => {
-      if (isStopped()) return
-      target.onmessage?.(new MessageEvent<unknown>('message', { data }))
-    })
-  }
-
-  function makeEndpoint(onSend: (data: unknown) => void): CanvasWorkerEndpoint {
-    return {
-      onmessage: null,
-      onmessageerror: null,
-      onerror: null,
-      postMessage(message: unknown) {
-        if (isStopped()) return
-        onSend(clonePreservingCanvas(message))
-      },
-      close() {
-        closed = true
-      },
-      terminate() {
-        terminated = true
-      }
-    }
-  }
-
-  const hostEndpoint = makeEndpoint((data) => deliver(workerEndpoint, data))
-  const workerEndpoint = makeEndpoint((data) => deliver(hostEndpoint, data))
-  return { hostEndpoint, workerEndpoint }
 }
 
 interface FakeGLCanvas {

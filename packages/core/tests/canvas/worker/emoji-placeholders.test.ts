@@ -6,13 +6,24 @@ import {
   renderLocalSceneRGBA,
   withOffscreenCanvasStub
 } from '#core-tests/helpers/canvas/font-loopback'
+import {
+  createHeadlessWorkerSurfaceAllocator,
+  createStructuredClonePortPair
+} from '#core-tests/helpers/canvas/worker-loopback'
 import { noop } from 'es-toolkit'
 
 import { SceneGraph } from '@open-pencil/scene-graph'
 import { colorToFill } from '@open-pencil/scene-graph/color'
 import { createSticky } from '@open-pencil/scene-graph/generated'
+import { sleep } from '@open-pencil/std/timing'
 
-import type { WorkerPlaceholders } from '#core/canvas/worker'
+import { rasterizePlatformEmoji } from '#core/canvas/text/emoji/raster'
+import {
+  createCanvasWorkerHost,
+  createCanvasWorkerRuntime,
+  createWorkerSceneController,
+  type WorkerPlaceholders
+} from '#core/canvas/worker'
 import { getCanvasKit } from '#core/canvaskit'
 import { createEditor } from '#core/editor'
 import { NOTO_COLOR_EMOJI_FAMILY } from '#core/text/emoji'
@@ -244,5 +255,106 @@ describe('canvas worker emoji, keycap, and localized placeholder pixel parity', 
     } finally {
       session.dispose()
     }
+  })
+
+  test('catches throwing OffscreenCanvas 2D emoji calls and emits request-emoji-font once per worker lifetime', async () => {
+    class ThrowingOffscreenCanvas {
+      getContext(): never {
+        throw new Error('2D context blocked in worker')
+      }
+    }
+
+    await withOffscreenCanvasStub(ThrowingOffscreenCanvas, async () => {
+      expect(rasterizePlatformEmoji(ck, '🎉')).toBeNull()
+
+      const smallCaps = loadFixtureFont('SmallCapsTest.ttf')
+      const hostFonts = new FontManager()
+      hostFonts.setOnlineFontProviders({})
+      const workerFonts = new FontManager()
+      workerFonts.setOnlineFontProviders({})
+
+      const remoteRequests: Array<{ family: string; style: string }> = []
+      hostFonts.loadRemoteFont = async (family: string, style = 'Regular') => {
+        remoteRequests.push({ family, style })
+        await hostFonts.markLoaded(family, style, smallCaps, 'registered')
+        return smallCaps.slice(0)
+      }
+
+      const graph = new SceneGraph()
+      const page = graph.getPages()[0]
+      graph.createNode('TEXT', page.id, {
+        x: 8,
+        y: 8,
+        width: 48,
+        height: 48,
+        text: '🎉🔥',
+        fontFamily: 'Inter',
+        fontSize: 24,
+        fills: [colorToFill({ r: 0, g: 0, b: 0, a: 1 })]
+      })
+      const editor = createEditor({ graph })
+      editor.state.pageColor = { r: 1, g: 1, b: 1, a: 1 }
+
+      const pair = createStructuredClonePortPair()
+      const emojiEvents: unknown[] = []
+      const origWorkerPost = pair.workerEndpoint.postMessage.bind(pair.workerEndpoint)
+      pair.workerEndpoint.postMessage = (message: unknown, transfer?: Transferable[]) => {
+        if (
+          typeof message === 'object' &&
+          message !== null &&
+          'type' in message &&
+          message.type === 'request-emoji-font'
+        ) {
+          emojiEvents.push(message)
+        }
+        origWorkerPost(message, transfer)
+      }
+
+      const runtime = createCanvasWorkerRuntime(pair.workerEndpoint, {
+        surfaceAllocator: createHeadlessWorkerSurfaceAllocator().allocator,
+        loadCanvasKit: () => Promise.resolve(ck),
+        fonts: workerFonts
+      })
+      const host = createCanvasWorkerHost({
+        workerFactory: () => pair.hostEndpoint,
+        assets: { canvasKitURL: '/canvaskit.wasm', bundledFontURLs: {} },
+        fonts: hostFonts
+      })
+      const controller = createWorkerSceneController({
+        host,
+        editor,
+        fonts: hostFonts,
+        documentId: 'doc-emoji-req',
+        surfaceId: 'surface-emoji-req',
+        shouldShowRulers: () => false,
+        ensureLocalRenderer: false
+      })
+
+      try {
+        await host.bootstrap()
+        await controller.attach({
+          canvas: null,
+          width: 64,
+          height: 64,
+          dpr: 1,
+          documentColorSpace: 'srgb',
+          wideGamutDisplay: false
+        })
+        controller.sendFrame(64, 64, 1)
+        await sleep(50)
+        // Second render should not emit another request-emoji-font event.
+        editor.state.renderVersion++
+        controller.sendFrame(64, 64, 1)
+        await sleep(50)
+
+        expect(emojiEvents).toHaveLength(1)
+        expect(remoteRequests).toEqual([{ family: NOTO_COLOR_EMOJI_FAMILY, style: 'Regular' }])
+        expect(workerFonts.isLoaded(NOTO_COLOR_EMOJI_FAMILY)).toBe(true)
+      } finally {
+        controller.dispose()
+        host.dispose()
+        runtime.dispose()
+      }
+    })
   })
 })

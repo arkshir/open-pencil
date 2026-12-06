@@ -96,6 +96,7 @@ Canvas is CanvasKit (Skia WASM) on a WebGL surface, not DOM.
 - The resize observer uses a rAF throttle, not a debounce; debounce causes canvas skew.
 - Viewport culling skips off-screen nodes; unclipped parents are not culled because children may extend beyond bounds.
 - Overscan images accelerate navigation; a settled scene is the exact visible tiles at the live viewport's device scale. Pixel-grid alignment alone does not guarantee Skia anti-aliasing parity. Keep settlement pending until the viewport pass completes; do not add a second viewport image cache.
+- Tiled `scene` layers offload to a page-scoped module worker under `@open-pencil/core/canvas/worker` over Valibot-validated `postMessage` and `Transferable` payloads, while `overlays` and synchronous measurement stay local on `editor.renderer`. Each worker surface registers a `RemoteCanvasRenderer` handle in `editor.canvasRenderers` that tracks sent versus acknowledged revisions and navigation generations so settlement waits for the worker (`packages/core/src/canvas/worker/remote-renderer.ts`, `packages/core/tests/canvas/worker/loopback.test.ts`).
 
 ### Paints
 

@@ -9,7 +9,7 @@ import {
   type EditorState
 } from '@open-pencil/core'
 import type { SkiaRenderer } from '@open-pencil/core/canvas'
-import type { WorkerLiveImageFrame } from '@open-pencil/core/canvas/worker'
+import type { WorkerLiveImageDelivery, WorkerLiveImageFrame } from '@open-pencil/core/canvas/worker'
 import { worldRectToScreen } from '@open-pencil/core/geometry'
 import type { Rect, Size } from '@open-pencil/scene-graph/primitives'
 import type { ShaderPreset } from '@open-pencil/scene-graph/shaders'
@@ -44,7 +44,11 @@ const RESIZE_FACTOR = 1.5
 export interface WorkerLiveImageSink {
   readonly supportsBitmap: boolean
   markBitmapUnsupported(): void
-  setLiveImage(hash: string, frame: WorkerLiveImageFrame | null, nodeIds: Iterable<string>): boolean
+  setLiveImage(
+    hash: string,
+    frame: WorkerLiveImageFrame | null,
+    nodeIds: Iterable<string>
+  ): WorkerLiveImageDelivery
 }
 
 type ShadersModule = { createRendererFromJSON: typeof createRendererFromJSON }
@@ -393,7 +397,7 @@ export function useShaderPlayback(options: {
       }
     }
     const rgba = readCanvasRGBA(player.canvas)
-    if (rgba && sink.setLiveImage(hash, rgba, player.nodeIds)) {
+    if (rgba && sink.setLiveImage(hash, rgba, player.nodeIds) === 'sent') {
       player.hasLiveFrame = true
     }
   }
@@ -428,9 +432,14 @@ export function useShaderPlayback(options: {
         frame.close()
         continue
       }
-      if (currentSink.setLiveImage(hash, { kind: 'bitmap', bitmap: frame }, player.nodeIds)) {
+      const delivery = currentSink.setLiveImage(
+        hash,
+        { kind: 'bitmap', bitmap: frame },
+        player.nodeIds
+      )
+      if (delivery === 'sent') {
         player.hasLiveFrame = true
-      } else {
+      } else if (delivery === 'transfer-failed') {
         currentSink.markBitmapUnsupported()
       }
     }
@@ -520,10 +529,19 @@ export function useShaderPlayback(options: {
     { throttle: VIEW_CHECK_MS }
   )
 
+  /** Resets uploaded live-frame state so active shaders re-push on the next frame (e.g. after WebGL restore). */
+  function resetLiveFrames() {
+    for (const player of players.values()) player.hasLiveFrame = false
+    lastFrameAt = 0
+    if ([...players.values()].some((player) => player.visible)) resume()
+  }
+
   onScopeDispose(() => {
     pause()
     for (const hash of Array.from(players.keys())) stop(hash)
     rgbaScratch = null
     release()
   })
+
+  return { resetLiveFrames }
 }

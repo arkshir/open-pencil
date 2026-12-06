@@ -12,7 +12,7 @@ for (const colorSpace of ['srgb', 'display-p3'] as const) {
   test(`sRGB bitmap colors survive a ${colorSpace} document on an sRGB display`, async ({
     page
   }) => {
-    await page.goto('/?test&no-chrome&no-rulers&canvasWorker=off')
+    await page.goto('/?test&no-chrome&no-rulers')
     const canvas = new CanvasHelper(page)
     await canvas.waitForInit()
     await canvas.clearCanvas()

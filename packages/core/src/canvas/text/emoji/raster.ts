@@ -34,13 +34,17 @@ function imageFromPixels(ck: CanvasKit, pixels: Uint8Array | Uint8ClampedArray):
 
 /** The emoji as the platform's own emoji font draws it, through the browser's 2D canvas. */
 export function rasterizePlatformEmoji(ck: CanvasKit, text: string): Image | null {
-  const canvas = new OffscreenCanvas(EMOJI_IMAGE_SIZE, EMOJI_IMAGE_SIZE)
-  const context = canvas.getContext('2d')
-  if (!context) return null
-  context.font = `${EMOJI_IMAGE_SIZE}px ${PLATFORM_EMOJI_FONTS}`
-  context.textBaseline = 'alphabetic'
-  context.fillText(text, 0, EMOJI_IMAGE_SIZE * PLATFORM_BASELINE)
-  return imageFromPixels(ck, context.getImageData(0, 0, EMOJI_IMAGE_SIZE, EMOJI_IMAGE_SIZE).data)
+  try {
+    const canvas = new OffscreenCanvas(EMOJI_IMAGE_SIZE, EMOJI_IMAGE_SIZE)
+    const context = canvas.getContext('2d')
+    if (!context) return null
+    context.font = `${EMOJI_IMAGE_SIZE}px ${PLATFORM_EMOJI_FONTS}`
+    context.textBaseline = 'alphabetic'
+    context.fillText(text, 0, EMOJI_IMAGE_SIZE * PLATFORM_BASELINE)
+    return imageFromPixels(ck, context.getImageData(0, 0, EMOJI_IMAGE_SIZE, EMOJI_IMAGE_SIZE).data)
+  } catch {
+    return null
+  }
 }
 
 /**

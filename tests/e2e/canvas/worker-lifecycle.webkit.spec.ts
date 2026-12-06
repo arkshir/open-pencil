@@ -88,7 +88,8 @@ test.describe('shared render worker lifecycle', () => {
   test('recovers mid-session worker crash onto main-thread renderer via keyed canvas remount', async ({
     page
   }) => {
-    await page.addInitScript(() => {
+    const crashEventName = 'openpencil:test-crash-worker'
+    await page.addInitScript((eventName) => {
       const NativeWorker = globalThis.Worker
       const spawned: Worker[] = []
       class TrackedWorker extends NativeWorker {
@@ -98,8 +99,13 @@ test.describe('shared render worker lifecycle', () => {
         }
       }
       Reflect.set(globalThis, 'Worker', TrackedWorker)
-      Reflect.set(globalThis, '__openPencilTrackedWorkers', spawned)
-    })
+      document.addEventListener(eventName, (event) => {
+        const target = spawned[0]
+        if (!target) return
+        event.preventDefault()
+        target.dispatchEvent(new ErrorEvent('error', { message: 'Injected worker crash' }))
+      })
+    }, crashEventName)
 
     await page.goto('/?test&no-chrome&no-rulers&canvasWorker=on')
     const canvas = new CanvasHelper(page)
@@ -112,12 +118,11 @@ test.describe('shared render worker lifecycle', () => {
     await sceneCanvas.evaluate((el) => {
       el.setAttribute('data-test-before-crash', '1')
     })
-    await page.evaluate(() => {
-      const workers = Reflect.get(globalThis, '__openPencilTrackedWorkers') as Worker[] | undefined
-      const target = workers?.[0]
-      if (!target) throw new Error('Expected tracked render worker')
-      target.dispatchEvent(new ErrorEvent('error', { message: 'Injected worker crash' }))
-    })
+    const crashed = await page.evaluate(
+      (eventName) => !document.dispatchEvent(new CustomEvent(eventName, { cancelable: true })),
+      crashEventName
+    )
+    expect(crashed).toBe(true)
 
     // Keyed remount replaces the transferred <canvas> element and recovers on the main thread.
     await expect(sceneCanvas).toHaveAttribute('data-render-thread', 'main')

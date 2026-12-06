@@ -20,9 +20,14 @@ import {
   parseWorkerEvent,
   type WorkerFrameAck
 } from '#core/canvas/worker'
+import { captureWorkerFrameTelemetry } from '#core/canvas/worker/telemetry'
 import { getCanvasKit } from '#core/canvaskit'
 import { createEditor } from '#core/editor'
-import { subscribeNavigationTrace, type NavigationTraceEvent } from '#core/profiler'
+import {
+  emitNavigationTrace,
+  subscribeNavigationTrace,
+  type NavigationTraceEvent
+} from '#core/profiler'
 
 const ck = await getCanvasKit()
 
@@ -459,6 +464,120 @@ describe('worker frame telemetry and profiler HUD sync', () => {
       controller.dispose()
       host.dispose()
       runtime.dispose()
+    }
+  })
+
+  test('counts deferred tile jobs in jobsSubmitted alongside mandatory and interruptible completions', () => {
+    const surface = ck.MakeSurface(32, 32)
+    expect(surface).not.toBeNull()
+    const renderer = new SkiaRenderer(ck, expectDefined(surface, 'surface'), null)
+    try {
+      const telemetry = captureWorkerFrameTelemetry(renderer, () => {
+        emitNavigationTrace('render:end', {
+          layer: 'tiled-scheduler',
+          mandatoryCompleted: 2,
+          interruptibleCompleted: 3,
+          deferredJobs: 1,
+          remaining: 4,
+          overBudgetJobs: 1,
+          deadlineOverrunMs: 2.5,
+          cancelledJobs: 0,
+          maximumJobRenderMs: 9.2,
+          tileCacheEntries: 5,
+          tileCacheBytes: 1024,
+          visibleTileCount: 6,
+          presentedTileCount: 5,
+          fallbackTileCount: 1
+        })
+      })
+      expect(telemetry.tiles.jobsSubmitted).toBe(6)
+      expect(telemetry.tiles.deferredJobs).toBe(1)
+    } finally {
+      renderer.destroy()
+    }
+  })
+
+  test('scopes remote scene profiler HUD metrics to each split pane overlay renderer', async () => {
+    const editor = createEditor({ graph: createGridGraph() })
+    const surfaceA = expectDefined(ck.MakeSurface(64, 64), 'overlay A')
+    const surfaceB = expectDefined(ck.MakeSurface(64, 64), 'overlay B')
+    const overlayA = new SkiaRenderer(ck, surfaceA, null)
+    const overlayB = new SkiaRenderer(ck, surfaceB, null)
+    editor.setCanvasKit(ck, overlayA)
+    editor.setCanvasKit(ck, overlayB)
+
+    const pair = createStructuredClonePortPair()
+    const runtime = createCanvasWorkerRuntime(pair.workerEndpoint, {
+      surfaceAllocator: createHeadlessWorkerSurfaceAllocator().allocator,
+      loadCanvasKit: () => Promise.resolve(ck)
+    })
+    const host = createCanvasWorkerHost({
+      workerFactory: () => pair.hostEndpoint,
+      assets: { canvasKitURL: '/canvaskit.wasm', bundledFontURLs: {} }
+    })
+    const controllerA = createWorkerSceneController({
+      host,
+      editor,
+      documentId: 'doc-split-hud',
+      surfaceId: 'pane-a',
+      getOverlayRenderer: () => overlayA,
+      shouldShowRulers: () => false,
+      ensureLocalRenderer: false
+    })
+    const controllerB = createWorkerSceneController({
+      host,
+      editor,
+      documentId: 'doc-split-hud',
+      surfaceId: 'pane-b',
+      ownsDocument: false,
+      getOverlayRenderer: () => overlayB,
+      shouldShowRulers: () => false,
+      ensureLocalRenderer: false
+    })
+
+    try {
+      await host.bootstrap()
+      await controllerA.attach({
+        canvas: null,
+        width: 256,
+        height: 256,
+        dpr: 1,
+        documentColorSpace: 'srgb',
+        wideGamutDisplay: false
+      })
+      await controllerB.attach({
+        canvas: null,
+        width: 512,
+        height: 512,
+        dpr: 1,
+        documentColorSpace: 'srgb',
+        wideGamutDisplay: false
+      })
+
+      controllerA.sendFrame(256, 256, 1)
+      await sleep(50)
+      expect(overlayA.profiler.stats.remoteScene).not.toBeNull()
+      // Pane A ack must NOT overwrite Pane B's overlay HUD.
+      expect(overlayB.profiler.stats.remoteScene).toBeNull()
+
+      controllerB.sendFrame(512, 512, 1)
+      await sleep(50)
+      const metricsB = overlayB.profiler.stats.remoteScene
+      expect(metricsB).not.toBeNull()
+
+      // Releasing Pane A clears only Pane A's overlay HUD, leaving Pane B untouched.
+      controllerA.release()
+      expect(overlayA.profiler.stats.remoteScene).toBeNull()
+      expect(overlayB.profiler.stats.remoteScene).toEqual(metricsB)
+    } finally {
+      controllerA.dispose()
+      controllerB.dispose()
+      host.dispose()
+      runtime.dispose()
+      editor.removeCanvasRenderer(overlayA)
+      editor.removeCanvasRenderer(overlayB)
+      overlayA.destroy()
+      overlayB.destroy()
     }
   })
 })
