@@ -10,10 +10,14 @@ export {
   workerCanvasViewSchema,
   workerCommandSchema,
   workerEventSchema,
+  workerGraphDeltaSchema,
   workerGraphSnapshotSchema,
+  workerNodePreviewUpdateSchema,
+  workerNodeUpsertSchema,
   workerPlaceholdersSchema,
   workerRenderStateSchema,
   workerRuntimeAssetsSchema,
+  workerStructureInvalidationSchema,
   workerTileMemorySchema
 } from './schema'
 export {
@@ -28,12 +32,31 @@ export {
   type WorkerCommand,
   type WorkerEvent,
   type WorkerFrameAck,
+  type WorkerGraphDelta,
   type WorkerGraphSnapshot,
+  type WorkerNodePreviewUpdate,
+  type WorkerNodeUpsert,
   type WorkerPlaceholders,
   type WorkerRenderState,
   type WorkerRuntimeAssets,
+  type WorkerStructureInvalidation,
   type WorkerTileMemory
 } from './protocol'
+export {
+  applyWorkerGraphDelta,
+  trackWorkerGraphDeltas,
+  type WorkerDeltaBatch,
+  type WorkerDeltaRenderer,
+  type WorkerGraphDeltaTracker,
+  type WorkerGraphDeltaTrackerOptions
+} from './deltas'
+export {
+  applyWorkerImageDelta,
+  createWorkerImageSyncTracker,
+  type WorkerImageDiff,
+  type WorkerImageRenderer,
+  type WorkerImageSyncTracker
+} from './images'
 export {
   captureWorkerGraphSnapshot,
   captureWorkerRenderState,

@@ -2,10 +2,13 @@ import type { CanvasKit } from '@open-pencil/canvaskit'
 import type { ColorProfile, SceneGraph } from '@open-pencil/scene-graph'
 import { errorMessage } from '@open-pencil/std/errors'
 
+import type { ImagePreviewDecoder } from '#core/canvas/images/previews'
 import { SkiaRenderer } from '#core/canvas/renderer/skia'
 import { getCanvasKit, setCanvasKitLocator } from '#core/canvaskit'
 import { fontManager } from '#core/text/font/manager'
 
+import { applyDocumentDeltaToSurfaces } from './deltas'
+import { installWorkerImagePreviewDecoder } from './images'
 import {
   parseWorkerCommand,
   type CanvasWorkerEndpoint,
@@ -30,6 +33,7 @@ const HEADLESS_FRAME_DELAY_MS = 0
 export interface CanvasWorkerRuntimeOptions {
   surfaceAllocator?: WorkerSurfaceAllocator
   loadCanvasKit?: (assets: WorkerRuntimeAssets) => Promise<CanvasKit>
+  createImagePreviewDecoder?: () => ImagePreviewDecoder | null
   scheduleFrame?: (callback: () => void) => number
   cancelFrame?: (handle: number) => void
   onDispose?: () => void
@@ -101,11 +105,12 @@ function currentTimeOrigin(): number {
   return typeof performance !== 'undefined' ? performance.timeOrigin : 0
 }
 
-function hasPendingTileWork(renderer: SkiaRenderer): boolean {
+function hasPendingTileWork(renderer: SkiaRenderer, interactive = false): boolean {
   return (
-    renderer.tiledScenePending ||
-    renderer.tiledSceneBackgroundPending ||
-    renderer.tiledScene.hasPendingWork()
+    !interactive &&
+    (renderer.tiledScenePending ||
+      renderer.tiledSceneBackgroundPending ||
+      renderer.tiledScene.hasPendingWork())
   )
 }
 
@@ -207,7 +212,7 @@ export function createCanvasWorkerRuntime(
         visibleTileProgress: renderer.tiledScene.visibleTileProgress,
         hasPendingWork: renderer.tiledScene.hasPendingWork()
       })
-      if (hasPendingTileWork(renderer)) {
+      if (hasPendingTileWork(renderer, pending.state.interactive)) {
         requestSurfaceFrame(record)
       }
     } catch (error) {
@@ -266,6 +271,11 @@ export function createCanvasWorkerRuntime(
     }
 
     const renderer = new SkiaRenderer(ck, allocated.surface, allocated.glContext)
+    const wakePreview = () => {
+      record.dirty = true
+      requestSurfaceFrame(record)
+    }
+    installWorkerImagePreviewDecoder(renderer, wakePreview, options.createImagePreviewDecoder)
     renderer.presentationColorSpace = allocated.presentation
     renderer.tracksSceneSettlement = true
     applyPlaceholders(renderer, record.placeholders)
@@ -472,7 +482,11 @@ export function createCanvasWorkerRuntime(
     record.suspended = command.suspended
     if (record.suspended) {
       cancelSurfaceFrame(record)
-    } else if (record.dirty || (record.renderer && hasPendingTileWork(record.renderer))) {
+    } else if (
+      record.dirty ||
+      (record.renderer &&
+        hasPendingTileWork(record.renderer, record.latestRender?.state.interactive))
+    ) {
       requestSurfaceFrame(record)
     }
   }
@@ -504,6 +518,14 @@ export function createCanvasWorkerRuntime(
         return
       case 'set-document':
         handleSetDocument(command)
+        return
+      case 'apply-delta':
+        applyDocumentDeltaToSurfaces(
+          documents.get(command.documentId),
+          surfaces.values(),
+          command,
+          requestSurfaceFrame
+        )
         return
       case 'dispose-document':
         documents.delete(command.documentId)

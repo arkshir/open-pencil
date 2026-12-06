@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 
-import { createImagePreviewDecoder } from '#vue/canvas/surface/image-preview'
+import { canDecodeImagePreviews, createImagePreviewDecoder } from '#core/canvas'
 
 const STUBBED = ['ImageDecoder', 'createImageBitmap', 'OffscreenCanvas'] as const
 const originals = STUBBED.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)])
@@ -103,6 +103,12 @@ afterEach(() => {
 })
 
 describe('image preview decoder', () => {
+  test('reports preview decoding capability based on OffscreenCanvas and createImageBitmap', () => {
+    expect(canDecodeImagePreviews()).toBe(false)
+    stubBrowser({ width: 100, height: 100 }, true)
+    expect(canDecodeImagePreviews()).toBe(true)
+  })
+
   test('decodes a large JPEG at the preview size, turned as Exif shows it', async () => {
     const stubs = stubBrowser({ width: 3000, height: 4000 }, true)
     const decoder = createImagePreviewDecoder()
@@ -148,5 +154,14 @@ describe('image preview decoder', () => {
 
     expect(stubs.decoderRequests).toHaveLength(0)
     expect(stubs.wholeDecodes).toBe(2)
+  })
+
+  test('rejects decode calls after destroy without detaching the caller buffer', async () => {
+    stubBrowser({ width: 100, height: 50 }, true)
+    const decoder = createImagePreviewDecoder()
+    const source = PNG.slice()
+    decoder.destroy()
+    await expect(decoder.decode(source, 128)).rejects.toThrow('Image preview stopped')
+    expect(source).toEqual(PNG)
   })
 })

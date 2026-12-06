@@ -1,6 +1,7 @@
-import type { ImagePreviewDecoder } from '@open-pencil/core/canvas'
 import { imageHeader } from '@open-pencil/scene-graph/images'
 import type { Size } from '@open-pencil/scene-graph/primitives'
+
+import type { ImagePreviewDecoder } from './previews'
 
 /**
  * WebP keeps transparency at a fraction of PNG's size and encoding time for photos; browsers
@@ -87,6 +88,11 @@ async function decodeJpegScaled(
 /** WebCodecs' image decoder, which `lib.dom` declares but Safari 16.4 lacks. */
 function imageDecoderOf(scope: { ImageDecoder?: typeof ImageDecoder }) {
   return scope.ImageDecoder
+}
+
+/** Whether this thread (window or Web Worker) exposes `OffscreenCanvas` and `createImageBitmap`. */
+export function canDecodeImagePreviews(): boolean {
+  return typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap === 'function'
 }
 
 /** Serialize native browser decodes outside the CanvasKit heap without detaching graph bytes. */

@@ -14,6 +14,7 @@ import {
   type WorkerCommand,
   type WorkerEvent,
   type WorkerFrameAck,
+  type WorkerGraphDelta,
   type WorkerPlaceholders,
   type WorkerRenderState,
   type WorkerRuntimeAssets,
@@ -88,6 +89,12 @@ export interface WorkerRenderParams {
 export interface CanvasWorkerHost {
   bootstrap(signal?: AbortSignal): Promise<{ workerTimeOrigin: number }>
   syncDocument(documentId: string, graph: SceneGraph, documentRevision: number): void
+  applyDocumentDelta(
+    documentId: string,
+    documentRevision: number,
+    delta: WorkerGraphDelta,
+    transfer?: Transferable[]
+  ): void
   disposeDocument(documentId: string): void
   attachSurface(params: WorkerAttachSurfaceParams): Promise<{ presentation: ColorProfile }>
   restoreSurface(params: WorkerRestoreSurfaceParams): Promise<{ presentation: ColorProfile }>
@@ -321,6 +328,15 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
     postCommand({ type: 'set-document', documentId, documentRevision, snapshot }, transfer)
   }
 
+  function applyDocumentDelta(
+    documentId: string,
+    documentRevision: number,
+    delta: WorkerGraphDelta,
+    transfer: Transferable[] = []
+  ): void {
+    postCommand({ type: 'apply-delta', documentId, documentRevision, delta }, transfer)
+  }
+
   function disposeDocument(documentId: string): void {
     postCommand({ type: 'dispose-document', documentId })
   }
@@ -460,6 +476,7 @@ export function createCanvasWorkerHost(options: CanvasWorkerHostOptions = {}): C
   return {
     bootstrap,
     syncDocument,
+    applyDocumentDelta,
     disposeDocument,
     attachSurface,
     restoreSurface,

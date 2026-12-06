@@ -5,6 +5,7 @@ import type { EditorState } from '#core/editor/types'
 import { resolveEditorProfile } from '#core/editor/views/profile'
 import { deserializeSceneGraph, serializeSceneGraph } from '#core/kiwi/fig/parse/transfer'
 
+import { copyImageEntries } from './images'
 import type { WorkerCanvasView, WorkerGraphSnapshot, WorkerRenderState } from './protocol'
 
 /** Input metrics paired with `EditorState` when snapshotting a frame request for the worker. */
@@ -25,12 +26,7 @@ export function captureWorkerGraphSnapshot(graph: SceneGraph): {
   transfer: Transferable[]
 } {
   const serialized = serializeSceneGraph(graph)
-  const transfer: Transferable[] = []
-  const images: Array<[string, Uint8Array]> = serialized.images.map(([hash, bytes]) => {
-    const copy = bytes.slice()
-    transfer.push(copy.buffer)
-    return [hash, copy]
-  })
+  const { images, transfer } = copyImageEntries(serialized.images)
   return {
     snapshot: {
       rootId: serialized.rootId,
