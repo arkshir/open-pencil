@@ -1,11 +1,18 @@
 import type { CanvasKit } from '@open-pencil/canvaskit'
-import type { ColorProfile, SceneGraph } from '@open-pencil/scene-graph'
+import type { ColorProfile } from '@open-pencil/scene-graph'
 import { errorMessage } from '@open-pencil/std/errors'
 
 import { SkiaRenderer } from '#core/canvas/renderer/skia'
 import { getCanvasKit, setCanvasKitLocator } from '#core/canvaskit'
-import { fontManager } from '#core/text/font/manager'
+import { fontManager, type FontManager } from '#core/text/font/manager'
 
+import {
+  applyWorkerPlaceholders,
+  configureWorkerFonts,
+  createWorkerFontSync,
+  placeholdersEqual,
+  type WorkerFontDocumentLike
+} from './fonts'
 import {
   parseWorkerCommand,
   type CanvasWorkerEndpoint,
@@ -30,6 +37,7 @@ const HEADLESS_FRAME_DELAY_MS = 0
 export interface CanvasWorkerRuntimeOptions {
   surfaceAllocator?: WorkerSurfaceAllocator
   loadCanvasKit?: (assets: WorkerRuntimeAssets) => Promise<CanvasKit>
+  fonts?: FontManager
   scheduleFrame?: (callback: () => void) => number
   cancelFrame?: (handle: number) => void
   onDispose?: () => void
@@ -38,11 +46,6 @@ export interface CanvasWorkerRuntimeOptions {
 /** Running worker runtime handle returned by {@link createCanvasWorkerRuntime}. */
 export interface CanvasWorkerRuntime {
   dispose(): void
-}
-
-interface MirroredDocument {
-  graph: SceneGraph
-  revision: number
 }
 
 interface PendingRender {
@@ -69,16 +72,10 @@ interface WorkerSurfaceRecord {
   disposed: boolean
 }
 
-function defaultLoadCanvasKit(assets: WorkerRuntimeAssets): Promise<CanvasKit> {
+function defaultLoadCanvasKit(assets: WorkerRuntimeAssets, fonts: FontManager): Promise<CanvasKit> {
   setCanvasKitLocator(() => assets.canvasKitURL)
-  fontManager.setBundledFontLocator((file) => assets.bundledFontURLs[file] ?? `/${file}`)
   // Font discovery and online fetches stay on the main thread; the worker only loads forwarded assets.
-  fontManager.setOnlineFontProviders({
-    google: false,
-    fontsource: false,
-    bunny: false,
-    fontshare: false
-  })
+  configureWorkerFonts(fonts, assets.bundledFontURLs)
   return getCanvasKit()
 }
 
@@ -109,11 +106,6 @@ function hasPendingTileWork(renderer: SkiaRenderer): boolean {
   )
 }
 
-function applyPlaceholders(renderer: SkiaRenderer, placeholders: WorkerPlaceholders): void {
-  renderer.stickyPlaceholder = placeholders.stickyPlaceholder
-  renderer.connectorLabelPlaceholder = placeholders.connectorLabelPlaceholder
-}
-
 /**
  * Framework-neutral runtime handler attached inside the dedicated canvas render worker (or wired
  * directly to a loopback test port in headless Bun tests).
@@ -123,7 +115,8 @@ export function createCanvasWorkerRuntime(
   options: CanvasWorkerRuntimeOptions = {}
 ): CanvasWorkerRuntime {
   const surfaceAllocator = options.surfaceAllocator ?? createWebGL2WorkerSurfaceAllocator()
-  const loadCanvasKit = options.loadCanvasKit ?? defaultLoadCanvasKit
+  const fonts = options.fonts ?? fontManager
+  const loadCanvasKit = options.loadCanvasKit ?? ((assets) => defaultLoadCanvasKit(assets, fonts))
   const scheduleFrame = options.scheduleFrame ?? defaultScheduleFrame
   const cancelFrame = options.cancelFrame ?? defaultCancelFrame
 
@@ -131,8 +124,15 @@ export function createCanvasWorkerRuntime(
   let bootstrapPromise: Promise<CanvasKit> | null = null
   let disposed = false
 
-  const documents = new Map<string, MirroredDocument>()
+  const documents = new Map<string, WorkerFontDocumentLike>()
   const surfaces = new Map<string, WorkerSurfaceRecord>()
+  const fontSync = createWorkerFontSync({
+    fonts,
+    documents,
+    surfaces,
+    scheduleRedraw: requestSurfaceFrame,
+    isDisposed: () => disposed
+  })
 
   function post(event: WorkerEvent): void {
     if (disposed) return
@@ -268,7 +268,7 @@ export function createCanvasWorkerRuntime(
     const renderer = new SkiaRenderer(ck, allocated.surface, allocated.glContext)
     renderer.presentationColorSpace = allocated.presentation
     renderer.tracksSceneSettlement = true
-    applyPlaceholders(renderer, record.placeholders)
+    applyWorkerPlaceholders(renderer, record.placeholders)
     if (record.memory) renderer.tiledScene.setMemory(record.memory)
 
     record.allocated = allocated
@@ -334,6 +334,7 @@ export function createCanvasWorkerRuntime(
 
   function handleSetDocument(command: Extract<WorkerCommand, { type: 'set-document' }>): void {
     const graph = restoreWorkerGraphSnapshot(command.snapshot)
+    fontSync.setDocumentBlocked(graph, command.blockedNodeIds)
     documents.set(command.documentId, { graph, revision: command.documentRevision })
     for (const record of surfaces.values()) {
       if (record.documentId !== command.documentId || !record.renderer) continue
@@ -488,16 +489,17 @@ export function createCanvasWorkerRuntime(
     command: Extract<WorkerCommand, { type: 'set-placeholders' }>
   ): void {
     const record = activeSurface(command.surfaceId)
-    if (!record) return
+    if (!record || placeholdersEqual(record.placeholders, command.placeholders)) return
     record.placeholders = command.placeholders
     if (!record.renderer) return
-    applyPlaceholders(record.renderer, command.placeholders)
+    applyWorkerPlaceholders(record.renderer, command.placeholders)
     record.renderer.invalidateAllPictures()
     record.dirty = true
     requestSurfaceFrame(record)
   }
 
   function handleCommand(command: WorkerCommand): void {
+    if (fontSync.handleCommand(command)) return
     switch (command.type) {
       case 'bootstrap':
         void handleBootstrap(command.requestId, command.assets)

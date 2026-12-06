@@ -10,6 +10,7 @@ export {
   workerCanvasViewSchema,
   workerCommandSchema,
   workerEventSchema,
+  workerFontUpdateSchema,
   workerGraphSnapshotSchema,
   workerPlaceholdersSchema,
   workerRenderStateSchema,
