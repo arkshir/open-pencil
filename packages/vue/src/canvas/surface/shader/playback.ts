@@ -9,6 +9,7 @@ import {
   type EditorState
 } from '@open-pencil/core'
 import type { SkiaRenderer } from '@open-pencil/core/canvas'
+import type { WorkerLiveImageFrame } from '@open-pencil/core/canvas/worker'
 import { worldRectToScreen } from '@open-pencil/core/geometry'
 import type { Rect, Size } from '@open-pencil/scene-graph/primitives'
 import type { ShaderPreset } from '@open-pencil/scene-graph/shaders'
@@ -39,6 +40,15 @@ const VIEW_CHECK_MS = 200
 /** How much a shader's size on screen may change before it is drawn at the new size. */
 const RESIZE_FACTOR = 1.5
 
+/** Target sink receiving live shader frames for a worker-backed canvas surface. */
+export interface WorkerLiveImageSink {
+  readonly supportsBitmap: boolean
+  markBitmapUnsupported(): void
+  setLiveImage(hash: string, frame: WorkerLiveImageFrame | null, nodeIds: Iterable<string>): boolean
+}
+
+type ShadersModule = { createRendererFromJSON: typeof createRendererFromJSON }
+
 /** A shader playing on its own WebGPU canvas, shown wherever its image is painted. */
 interface Player {
   /** The preset it plays, as `presetKey` writes it. */
@@ -48,6 +58,8 @@ interface Player {
   renderer: ReturnType<typeof createRendererFromJSON> | null
   /** Whether it is on screen, the only time it draws. */
   visible: boolean
+  /** Whether a live frame was uploaded to the active renderer or worker and needs clearing. */
+  hasLiveFrame: boolean
   disposed: boolean
   /** The copy of its last frame shown, where frames are copied, closed when the next replaces it. */
   copied: ImageBitmap | null
@@ -79,18 +91,24 @@ function resized(canvas: HTMLCanvasElement, size: Size): boolean {
 export function useShaderPlayback(options: {
   editor: Editor
   getRenderer: () => SkiaRenderer | null
+  /** Active worker-backed live-image sink when the scene canvas renders off the main thread. */
+  getWorkerSink?: () => WorkerLiveImageSink | null
   /** The view this canvas draws: its pan, zoom, page, and whether it previews. */
   getView: () => Pick<EditorState, 'panX' | 'panY' | 'zoom' | 'currentPageId'> & EditorProfileInputs
   getViewport: () => Size
   /** Whether the canvas is on the page's screen; a canvas scrolled off the page plays nothing. */
   onPage: () => boolean
   markDirty: () => void
+  /** Optional loader override for deterministic unit tests without WebGPU hardware. */
+  loadShaders?: () => Promise<ShadersModule>
 }) {
-  const { editor, getRenderer, getView, getViewport, onPage, markDirty } = options
+  const { editor, getRenderer, getWorkerSink, getView, getViewport, onPage, markDirty } = options
+  const loadShaders = options.loadShaders ?? (() => import('shaders/core'))
   const frames = provideShaderFrames(editor)
   // Someone who asked their system for less motion sees each shader's still frame, as a browser
   // without WebGPU shows it.
-  const motion = usePreferredReducedMotion()
+  const hostWindow = globalThis.window
+  const motion = usePreferredReducedMotion({ window: hostWindow })
   const players = new Map<string, Player>()
   /** Players starting at a new size beside the ones they replace, by image. */
   const replacing = new Map<string, Player>()
@@ -111,6 +129,40 @@ export function useShaderPlayback(options: {
   let turn = 0
   /** Whether this browser needs each frame copied before the canvas can show it. */
   let copyFrames = false
+  /** Reused 2D canvas for synchronous RGBA pixel readback when `ImageBitmap` transfer is unavailable. */
+  let rgbaScratch: HTMLCanvasElement | null = null
+
+  function readCanvasRGBA(source: HTMLCanvasElement): WorkerLiveImageFrame | null {
+    const { width, height } = source
+    if (width <= 0 || height <= 0) return null
+    try {
+      const scratch = (rgbaScratch ??= document.createElement('canvas'))
+      if (scratch.width !== width) scratch.width = width
+      if (scratch.height !== height) scratch.height = height
+      const context = scratch.getContext('2d')
+      if (!context) return null
+      context.clearRect(0, 0, width, height)
+      context.drawImage(source, 0, 0)
+      const { data } = context.getImageData(0, 0, width, height)
+      return {
+        kind: 'rgba',
+        width,
+        height,
+        pixels: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+        alphaType: 'unpremul'
+      }
+    } catch {
+      return null
+    }
+  }
+
+  function clearLiveFrame(hash: string, player: Player) {
+    player.hasLiveFrame = false
+    player.copied?.close()
+    player.copied = null
+    getRenderer()?.setLiveImage(hash, null, player.nodeIds)
+    getWorkerSink?.()?.setLiveImage(hash, null, player.nodeIds)
+  }
 
   function release() {
     for (const player of retired.splice(0)) {
@@ -136,11 +188,11 @@ export function useShaderPlayback(options: {
     const player = players.get(hash)
     if (!player) return
     players.delete(hash)
-    getRenderer()?.setLiveImage(hash, null, player.nodeIds)
+    clearLiveFrame(hash, player)
     // Islands drawing its frames and the canvas show the still frame again, however playback
     // ended: leaving preview, the shader leaving the page, or the system asking for less motion.
     frames.publish(hash, null)
-    markDirty()
+    if (getRenderer()) markDirty()
     retire(player)
   }
 
@@ -203,6 +255,7 @@ export function useShaderPlayback(options: {
       canvas,
       renderer: null,
       visible: true,
+      hasLiveFrame: false,
       disposed: false,
       copied: null,
       clock: createShaderClock()
@@ -213,7 +266,7 @@ export function useShaderPlayback(options: {
     const stopped = () => player.disposed
     let renderer: Player['renderer'] = null
     try {
-      const shaders = await import('shaders/core')
+      const shaders = await loadShaders()
       if (stopped()) return
       renderer = shaders.createRendererFromJSON(structuredClone(preset))
       await renderer.initialize(canvas)
@@ -247,6 +300,7 @@ export function useShaderPlayback(options: {
     }
     player.nodeIds = previous.nodeIds
     player.visible = previous.visible
+    player.hasLiveFrame = previous.hasLiveFrame
     // The old player kept drawing while this one started, so it takes over from there.
     player.clock = createShaderClock(previous.clock.elapsed)
     players.set(hash, player)
@@ -254,9 +308,15 @@ export function useShaderPlayback(options: {
     retire(previous)
   }
 
-  /** Marks whether `player` is in view; one that leaves it holds its clock until it is back. */
-  function show(player: Player, visible: boolean) {
-    if (!visible) holdShaderClock(player.clock)
+  /** Marks whether `player` is in view; leaving view holds its clock and frees its live texture. */
+  function show(hash: string, player: Player, visible: boolean) {
+    if (!visible) {
+      holdShaderClock(player.clock)
+      if (player.hasLiveFrame) {
+        clearLiveFrame(hash, player)
+        if (getRenderer()) markDirty()
+      }
+    }
     player.visible = visible
   }
 
@@ -284,7 +344,7 @@ export function useShaderPlayback(options: {
       const player = players.get(hash)
       if (!player) continue
       player.nodeIds = shader.nodeIds
-      show(player, visible)
+      show(hash, player, visible)
     }
     // A frame with no shader on screen draws nothing, so the loop waits for one to come back.
     if ([...players.values()].some((player) => player.visible)) resume()
@@ -296,8 +356,9 @@ export function useShaderPlayback(options: {
 
   const { pause, resume } = useRafFn(
     ({ timestamp }) => {
-      // Copied frames come at most every COPY_FRAME_MS, as each costs a readback.
-      const tooSoon = copyFrames && lastFrameAt !== 0 && timestamp - lastFrameAt < COPY_FRAME_MS
+      // Copied and cross-thread worker frames come at most every COPY_FRAME_MS, as each costs a copy.
+      const throttled = copyFrames || (getRenderer() === null && getWorkerSink?.() != null)
+      const tooSoon = throttled && lastFrameAt !== 0 && timestamp - lastFrameAt < COPY_FRAME_MS
       if (stepping || tooSoon) return
       lastFrameAt = timestamp
       stepping = true
@@ -306,19 +367,103 @@ export function useShaderPlayback(options: {
         release()
       })
     },
-    { immediate: false }
+    { immediate: false, window: hostWindow }
   )
+
+  function queueWorkerFrame(
+    sink: WorkerLiveImageSink,
+    hash: string,
+    player: Player,
+    workerCopies: Promise<{ hash: string; player: Player; frame: ImageBitmap | null }>[]
+  ) {
+    if (sink.supportsBitmap && typeof globalThis.createImageBitmap === 'function') {
+      try {
+        workerCopies.push(
+          createImageBitmap(player.canvas).then(
+            (frame) => ({ hash, player, frame }),
+            () => {
+              sink.markBitmapUnsupported()
+              return { hash, player, frame: null }
+            }
+          )
+        )
+        return
+      } catch {
+        sink.markBitmapUnsupported()
+      }
+    }
+    const rgba = readCanvasRGBA(player.canvas)
+    if (rgba && sink.setLiveImage(hash, rgba, player.nodeIds)) {
+      player.hasLiveFrame = true
+    }
+  }
+
+  async function flushLocalCopies(
+    renderer: SkiaRenderer,
+    copies: Promise<{ hash: string; player: Player; frame: ImageBitmap }>[],
+    drewInitially: boolean
+  ) {
+    let drew = drewInitially
+    for (const { hash, player, frame } of await Promise.all(copies)) {
+      if (player.disposed || !player.visible) {
+        frame.close()
+        continue
+      }
+      renderer.setLiveImage(hash, frame, player.nodeIds)
+      player.copied?.close()
+      player.copied = frame
+      player.hasLiveFrame = true
+      drew = true
+    }
+    if (drew) markDirty()
+  }
+
+  async function flushWorkerCopies(
+    workerCopies: Promise<{ hash: string; player: Player; frame: ImageBitmap | null }>[]
+  ) {
+    for (const { hash, player, frame } of await Promise.all(workerCopies)) {
+      if (!frame) continue
+      const currentSink = getWorkerSink?.() ?? null
+      if (player.disposed || !player.visible || !currentSink) {
+        frame.close()
+        continue
+      }
+      if (currentSink.setLiveImage(hash, { kind: 'bitmap', bitmap: frame }, player.nodeIds)) {
+        player.hasLiveFrame = true
+      } else {
+        currentSink.markBitmapUnsupported()
+      }
+    }
+  }
+
+  function deliverLocalFrame(
+    renderer: SkiaRenderer,
+    hash: string,
+    player: Player,
+    copies: Promise<{ hash: string; player: Player; frame: ImageBitmap }>[]
+  ): boolean {
+    if (!copyFrames && uploads(renderer, hash, player)) {
+      player.hasLiveFrame = true
+      return true
+    }
+    copyFrames = true
+    copies.push(createImageBitmap(player.canvas).then((frame) => ({ hash, player, frame })))
+    return false
+  }
 
   /**
    * Draws every visible shader and shows its frame. The WebGPU canvas itself is uploaded right
    * after drawing, in the same task, since it keeps its frame only until that task ends. A
-   * browser that cannot upload a WebGPU canvas gets a copy of each frame instead, which costs a
-   * readback, so frames then come at most every `COPY_FRAME_MS`.
+   * browser that cannot upload a WebGPU canvas — or a worker-backed scene surface — gets a copied
+   * `ImageBitmap` (falling back to RGBA bytes when `ImageBitmap` cannot be created or transferred),
+   * spaced to at most every `COPY_FRAME_MS`.
    */
   async function step(now: number) {
     const renderer = getRenderer()
-    if (!renderer) return
+    const workerSink = renderer ? null : (getWorkerSink?.() ?? null)
+    if (!renderer && !workerSink) return
     const copies: Promise<{ hash: string; player: Player; frame: ImageBitmap }>[] = []
+    const workerCopies: Promise<{ hash: string; player: Player; frame: ImageBitmap | null }>[] = []
     let drew = false
     const drawing = [...players].filter(([, player]) => player.visible && player.renderer)
     const started = performance.now()
@@ -326,31 +471,19 @@ export function useShaderPlayback(options: {
       const [hash, player] = drawing[(turn + index) % drawing.length]
       const deltaSeconds = advanceShaderClock(player.clock, now)
       await player.renderer?.renderFrame({ deltaSeconds, waitForGpu: false })
-      if (player.disposed) continue
+      if (player.disposed || !player.visible) continue
       // Preview's islands draw their shader layers from this frame, in this same task.
       frames.publish(hash, player.canvas)
-      if (!copyFrames && uploads(renderer, hash, player)) drew = true
-      else {
-        copyFrames = true
-        copies.push(createImageBitmap(player.canvas).then((frame) => ({ hash, player, frame })))
-      }
+      if (renderer) drew = deliverLocalFrame(renderer, hash, player, copies) || drew
+      else if (workerSink) queueWorkerFrame(workerSink, hash, player, workerCopies)
       // The next frame starts with the shaders this one had no time for.
       if (performance.now() - started > FRAME_BUDGET_MS) {
         turn = (turn + index + 1) % drawing.length
         break
       }
     }
-    for (const { hash, player, frame } of await Promise.all(copies)) {
-      if (player.disposed) {
-        frame.close()
-        continue
-      }
-      renderer.setLiveImage(hash, frame, player.nodeIds)
-      player.copied?.close()
-      player.copied = frame
-      drew = true
-    }
-    if (drew) markDirty()
+    if (renderer) await flushLocalCopies(renderer, copies, drew)
+    if (workerCopies.length > 0) await flushWorkerCopies(workerCopies)
   }
 
   /** Whether the canvas shows `player`'s WebGPU canvas uploaded as it is. */
@@ -390,6 +523,7 @@ export function useShaderPlayback(options: {
   onScopeDispose(() => {
     pause()
     for (const hash of Array.from(players.keys())) stop(hash)
+    rgbaScratch = null
     release()
   })
 }
